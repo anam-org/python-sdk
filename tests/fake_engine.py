@@ -30,7 +30,7 @@ class FakeEngine:
         self.peers: list[RTCPeerConnection] = []
         # Answers by the offer's ICE ufrag: like the real engine, a resent offer (same ICE credentials) gets the
         # same answer from the same peer instead of a second peer connection.
-        self.answers_by_ufrag: dict[str, str] = {}
+        self.answers_by_ufrag: dict[str, asyncio.Future[str]] = {}
         self._server: Server | None = None
 
     async def __aenter__(self) -> "FakeEngine":
@@ -116,8 +116,16 @@ class FakeEngine:
             ),
             None,
         )
-        if ufrag is not None and ufrag in self.answers_by_ufrag:
-            return self.answers_by_ufrag[ufrag]
+        if ufrag is None:
+            return await self._new_aiortc_answer(offer)
+        pending = self.answers_by_ufrag.get(ufrag)
+        if pending is None:
+            # Registered before the first await, so an overlapping resend waits for this same answer.
+            pending = asyncio.ensure_future(self._new_aiortc_answer(offer))
+            self.answers_by_ufrag[ufrag] = pending
+        return await asyncio.shield(pending)
+
+    async def _new_aiortc_answer(self, offer: dict[str, str]) -> str:
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.peers.append(peer)
         await peer.setRemoteDescription(RTCSessionDescription(sdp=offer["sdp"], type=offer["type"]))
@@ -126,8 +134,6 @@ class FakeEngine:
                 transceiver.sender.replaceTrack(VideoStreamTrack())
                 transceiver.direction = "sendonly"
         await peer.setLocalDescription(await peer.createAnswer())
-        if ufrag is not None:
-            self.answers_by_ufrag[ufrag] = peer.localDescription.sdp
         return peer.localDescription.sdp
 
     async def close_peer(self) -> None:

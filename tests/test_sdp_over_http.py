@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiortc import RTCPeerConnection
+from websockets.exceptions import InvalidStatus
 
 from anam._api import CLIENT_METADATA
 from anam._signalling import SignallingClient
@@ -197,6 +198,7 @@ async def test_invalid_created_answer_falls_back_to_the_websocket(
         pc = sc._peer_connection
         assert pc is not None
         await engine.wait_for(lambda: pc.connectionState == "connected", timeout=5.0)
+        assert len(http_offer.offers) == 1, "the offer was POSTed first"
         assert len(engine.received_actions("offer")) == 1
         assert sc.signalling_path == "ws"
     finally:
@@ -269,7 +271,7 @@ async def test_failed_upgrade_while_gathering_releases_the_gathering(
     monkeypatch.setattr(RTCPeerConnection, "close", recording_close)
     monkeypatch.setattr(RTCPeerConnection, "setLocalDescription", slow_gathering)
     sc = StreamingClient(session_info_for(engine, sdp_over_http=True, max_reconnection_attempts=1))
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidStatus):
         await sc.connect(timeout=5.0)
     await sc.close()
 
@@ -300,7 +302,7 @@ async def test_connection_established_waits_for_the_websocket(
     assert established == []
 
     engine.hold_handshake.set()
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidStatus):
         await asyncio.wait_for(connecting, 3.0)
     await sc.close()
     assert established == []
