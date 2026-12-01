@@ -22,7 +22,7 @@ class FakeHttpOfferEndpoint:
 
     def __init__(self, engine: FakeEngine) -> None:
         self.engine = engine
-        self.mode = "answer"  # answer | refuse | slow
+        self.mode = "answer"  # answer | refuse | slow | bad_type | no_sdp | not_json
         self.offers: list[dict[str, Any]] = []
         self.url = ""
         self._runner: web.AppRunner | None = None
@@ -49,6 +49,12 @@ class FakeHttpOfferEndpoint:
             return web.json_response({"error": "sdp_over_http_disabled"}, status=409)
         if self.mode == "slow":
             await asyncio.sleep(1.0)
+        if self.mode == "bad_type":
+            return web.json_response({"type": "offer", "sdp": "v=0"}, status=201)
+        if self.mode == "no_sdp":
+            return web.json_response({"type": "answer"}, status=201)
+        if self.mode == "not_json":
+            return web.Response(text="not json", status=201)
         sdp = await self.engine._answer_with_aiortc(body["connectionDescription"])
         return web.json_response({"type": "answer", "sdp": sdp}, status=201)
 
@@ -153,6 +159,24 @@ async def test_refused_offer_goes_over_the_websocket(
         assert len(offers) == 1
         sent = offers[0][1]["payload"]["connectionDescription"]["sdp"]
         assert ice_ufrag(sent) == ice_ufrag(http_offer.offers[0]["connectionDescription"]["sdp"])
+        assert sc.signalling_path == "ws"
+    finally:
+        await sc.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["bad_type", "no_sdp", "not_json"])
+async def test_invalid_created_answer_falls_back_to_the_websocket(
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint, mode: str
+) -> None:
+    http_offer.mode = mode
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
+    try:
+        await sc.connect(timeout=5.0)
+        pc = sc._peer_connection
+        assert pc is not None
+        await engine.wait_for(lambda: pc.connectionState == "connected", timeout=5.0)
+        assert len(engine.received_actions("offer")) == 1
         assert sc.signalling_path == "ws"
     finally:
         await sc.close()
