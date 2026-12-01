@@ -338,3 +338,70 @@ async def test_close_while_the_offer_is_posted_stops_the_http_offer_task(
     assert sc._http_offer_task is not None
     await asyncio.wait_for(asyncio.gather(sc._http_offer_task, return_exceptions=True), 3.0)
     assert await stays(lambda: engine.received_actions("offer") == [], 0.3)
+
+
+@pytest.mark.asyncio
+async def test_relay_candidates_are_sent_after_an_accepted_answer() -> None:
+    # The engine labels a TURN session only by matching a relay candidate; the POSTed offer had none and aiortc
+    # does not trickle, so the relay candidates follow over the WebSocket (review on #84).
+    sent: list[tuple[str, str | None, int | None]] = []
+
+    class RecordingSignalling:
+        async def send_ice_candidate(
+            self, candidate: str, sdp_mid: str | None, sdp_mline_index: int | None
+        ) -> None:
+            sent.append((candidate, sdp_mid, sdp_mline_index))
+
+    sdp = (
+        "v=0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=mid:0\r\n"
+        "a=candidate:1 1 udp 2130706431 192.0.2.9 50000 typ host\r\n"
+        "a=candidate:2 1 udp 16777215 198.51.100.7 60000 typ relay raddr 192.0.2.9 rport 50000\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=mid:1\r\n"
+        "a=candidate:3 1 udp 16777215 198.51.100.7 60001 typ relay raddr 192.0.2.9 rport 50001\r\n"
+    )
+    info = SessionInfo(
+        session_id="s",
+        engine_host="engine.test",
+        engine_protocol="https",
+        signalling_endpoint="/ws",
+        heartbeat_interval_seconds=5,
+        max_reconnection_attempts=5,
+    )
+    await StreamingClient(info)._send_relay_candidates(RecordingSignalling(), sdp)  # type: ignore[arg-type]
+
+    assert sent == [
+        (
+            "candidate:2 1 udp 16777215 198.51.100.7 60000 typ relay raddr 192.0.2.9 rport 50000",
+            "0",
+            0,
+        ),
+        (
+            "candidate:3 1 udp 16777215 198.51.100.7 60001 typ relay raddr 192.0.2.9 rport 50001",
+            "1",
+            1,
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_accepted_answer_sends_the_relay_candidates(
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent_from: list[str] = []
+
+    async def record(self: StreamingClient, signalling: SignallingClient, sdp: str) -> None:
+        sent_from.append(sdp)
+
+    monkeypatch.setattr(StreamingClient, "_send_relay_candidates", record)
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
+    try:
+        await sc.connect(timeout=5.0)
+        assert sc.signalling_path == "http"
+        assert len(sent_from) == 1 and "a=candidate:" in sent_from[0], (
+            "sent from the gathered offer"
+        )
+    finally:
+        await sc.close()

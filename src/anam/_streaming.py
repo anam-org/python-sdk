@@ -610,21 +610,27 @@ class StreamingClient:
             # short, so a cancel or a peer-connection close mid-gathering would leak them. Teardown waits for this
             # task before it closes the peer connection.
             gathering = asyncio.create_task(pc.setLocalDescription(offer))
+            # Retrieve its outcome even if a second cancel stops the waits below, so asyncio never logs an
+            # unretrieved exception.
+            gathering.add_done_callback(lambda task: task.cancelled() or task.exception())
             try:
                 answer = await self._post_http_offer(signalling.http_url(), offer.sdp, offer.type)
             except BaseException:
-                await asyncio.gather(gathering, return_exceptions=True)
+                # asyncio.wait never cancels what it waits for, unlike gather.
+                await asyncio.wait({gathering})
                 raise
             try:
                 await asyncio.shield(gathering)
             except asyncio.CancelledError:
-                await asyncio.gather(gathering, return_exceptions=True)
+                await asyncio.wait({gathering})
                 raise
             if self._end is not None or pc is not self._peer_connection:
                 return
             if answer is not None:
                 self.signalling_path = "http"
                 await self._handle_answer(answer)
+                if pc.localDescription is not None:
+                    await self._send_relay_candidates(signalling, pc.localDescription.sdp)
                 return
             self.signalling_path = "ws"
             local = pc.localDescription
@@ -640,6 +646,24 @@ class StreamingClient:
                 return
             logger.error("HTTP offer failed: %s", e)
             self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, f"HTTP offer failed: {e}")
+
+    async def _send_relay_candidates(self, signalling: SignallingClient, sdp: str) -> None:
+        """Send the relay candidates of an offer the engine answered over HTTP, over the WebSocket.
+
+        The POSTed offer had no candidates, and aiortc does not trickle, so without this the engine never sees
+        this client's candidates. It connects without them (ICE-lite), but it labels a TURN session only by
+        matching a relay candidate. The signalling client buffers them until the socket opens.
+        """
+        mline_index = -1
+        mid: str | None = None
+        for line in sdp.splitlines():
+            if line.startswith("m="):
+                mline_index += 1
+                mid = None
+            elif line.startswith("a=mid:"):
+                mid = line[len("a=mid:") :]
+            elif line.startswith("a=candidate:") and " typ relay" in line:
+                await signalling.send_ice_candidate(line[len("a=") :], mid, max(mline_index, 0))
 
     async def _post_http_offer(self, url: str, sdp: str, sdp_type: str) -> dict[str, Any] | None:
         """POST the offer; return the answer payload, or None when the engine did not answer it."""
