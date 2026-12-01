@@ -431,6 +431,8 @@ class SessionInfo:
     max_reconnection_attempts: int
     ice_servers: list[dict[str, Any]] = field(default_factory=list)
     region: str | None = None
+    # True when the engine accepts this session's first offer as an HTTP POST (WHIP-style signalling).
+    whip_signalling: bool = False
 
     @classmethod
     def from_api_response(cls, data: dict[str, Any]) -> "SessionInfo":
@@ -445,4 +447,5 @@ class SessionInfo:
             max_reconnection_attempts=client_config.get("maxWsReconnectionAttempts", 5),
             ice_servers=client_config.get("iceServers", []),
             region=data.get("region"),
+            whip_signalling=client_config.get("whipSignalling") is True,
         )

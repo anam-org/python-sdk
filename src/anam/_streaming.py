@@ -117,6 +117,10 @@ class StreamingClient:
         self._notified = False
         self._finished = False
         self._signalling: SignallingClient | None = None
+        # WHIP-style signalling: the first offer goes as an HTTP POST, not over the WebSocket.
+        self._whip_task: asyncio.Task[None] | None = None
+        # The channel that carried the first offer: "whip" or "ws"; None before it is sent.
+        self.signalling_path: str | None = None
 
     async def connect(self, timeout: float = 30.0) -> None:
         """Start the streaming connection.
@@ -139,6 +143,11 @@ class StreamingClient:
             on_end=self._terminate,
             on_talk_stream_delivery_failed=self._report_failure,
         )
+
+        if self._session_info.whip_signalling:
+            # The offer goes as an HTTP POST while the WebSocket opens; the socket then carries only control
+            # messages, unless the engine refuses the POST.
+            self._whip_task = asyncio.create_task(self._connect_via_whip())
 
         # Connect to signalling server
         try:
@@ -221,7 +230,11 @@ class StreamingClient:
             _notifying.reset(token)
 
     async def _on_signalling_open(self) -> None:
-        if self._peer_connection is not None or self._end is not None:
+        if (
+            self._peer_connection is not None
+            or self._end is not None
+            or self._whip_task is not None
+        ):
             return
         logger.debug("Signalling connected, initializing peer connection")
         await self._init_peer_connection()
@@ -561,6 +574,95 @@ class StreamingClient:
                 logger.error("Error receiving audio frame: %s", e)
                 raise
 
+    WHIP_OFFER_TIMEOUT_SECONDS = 5.0
+
+    async def _connect_via_whip(self) -> None:
+        """Offer over HTTP while the WebSocket opens.
+
+        The engine is ICE-lite and learns this client's address from its connectivity checks, so the offer needs
+        no candidates: it is POSTed straight from createOffer while aiortc gathers, which overlaps the gathering
+        (TURN allocation included) with the request. If the engine refuses the POST, or its answer never arrives,
+        the gathered offer goes over the WebSocket instead; the engine recognises a resent offer by its ICE
+        credentials and answers it once.
+        """
+        try:
+            await self._init_peer_connection()
+            pc = self._peer_connection
+            signalling = self._signalling_client
+            if pc is None or signalling is None:
+                return
+            offer = await pc.createOffer()
+            gathering = asyncio.create_task(pc.setLocalDescription(offer))
+            try:
+                answer = await self._post_whip_offer(signalling.http_url(), offer.sdp, offer.type)
+            except BaseException:
+                gathering.cancel()
+                raise
+            await gathering
+            if self._end is not None or pc is not self._peer_connection:
+                return
+            if answer is not None:
+                self.signalling_path = "whip"
+                await self._handle_answer(answer)
+                return
+            self.signalling_path = "ws"
+            local = pc.localDescription
+            if local is None:
+                raise SessionError("No local description after gathering")
+            # Buffered by the signalling client until the socket opens.
+            await signalling.send_offer(sdp=local.sdp, sdp_type=local.type)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if self._end is not None:
+                logger.debug("WHIP offer stopped by the session ending: %s", e)
+                return
+            logger.error("WHIP offer failed: %s", e)
+            self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, f"WHIP offer failed: {e}")
+
+    async def _post_whip_offer(self, url: str, sdp: str, sdp_type: str) -> dict[str, Any] | None:
+        """POST the offer; return the answer payload, or None when the engine did not answer it."""
+        body = {
+            "connectionDescription": {"sdp": sdp, "type": sdp_type},
+            "userUid": self._session_id,
+        }
+        try:
+            timeout = aiohttp.ClientTimeout(total=self.WHIP_OFFER_TIMEOUT_SECONDS)
+            async with aiohttp.ClientSession(timeout=timeout) as http:
+                async with http.post(url, json=body) as response:
+                    if response.status != 201:
+                        reason = "http_status"
+                        try:
+                            error = (await response.json(content_type=None)).get("error")
+                            reason = error if isinstance(error, str) else reason
+                        except Exception:
+                            pass
+                        logger.info(
+                            "WHIP offer refused (%s, %s); offering over the WebSocket",
+                            response.status,
+                            reason,
+                        )
+                        return None
+                    try:
+                        answer = await response.json(content_type=None)
+                    except Exception:
+                        answer = None
+        except asyncio.TimeoutError:
+            logger.info("WHIP offer timed out; offering over the WebSocket")
+            return None
+        except aiohttp.ClientError as e:
+            logger.info("WHIP offer failed (%s); offering over the WebSocket", e)
+            return None
+        if (
+            not isinstance(answer, dict)
+            or answer.get("type") != "answer"
+            or not isinstance(answer.get("sdp"), str)
+        ):
+            logger.info("WHIP offer got an invalid answer; offering over the WebSocket")
+            return None
+        logger.info("WHIP offer answered")
+        return answer
+
     async def _create_and_send_offer(self) -> None:
         """Create and send WebRTC offer."""
         if not self._peer_connection or not self._signalling_client:
@@ -575,6 +677,7 @@ class StreamingClient:
         local_desc = self._peer_connection.localDescription
 
         logger.debug("Sending WebRTC offer")
+        self.signalling_path = "ws"
         await self._signalling_client.send_offer(
             sdp=local_desc.sdp,
             sdp_type=local_desc.type,
@@ -756,6 +859,8 @@ class StreamingClient:
     async def _teardown(self, send_end_session: bool) -> None:
         logger.debug("Closing streaming client")
         self._is_connected = False
+        if self._whip_task is not None and not self._whip_task.done():
+            self._whip_task.cancel()
         if self._signalling_client:
             self._signalling = self._signalling_client
             if send_end_session:

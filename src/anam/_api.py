@@ -11,9 +11,14 @@ from .types import ClientOptions, PersonaConfig, SessionInfo, SessionOptions
 
 logger = logging.getLogger(__name__)
 
+# Listed in clientMetadata.capabilities when this client can POST its first offer to the signalling URL
+# (WHIP-style signalling). The engine offers it only to clients that declare it.
+WHIP_SIGNALLING_CAPABILITY = "whip_signalling"
+
 CLIENT_METADATA = {
     "client": "python-sdk",
     "version": __version__,
+    "capabilities": [WHIP_SIGNALLING_CAPABILITY],
 }
 
 
