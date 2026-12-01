@@ -117,9 +117,9 @@ class StreamingClient:
         self._notified = False
         self._finished = False
         self._signalling: SignallingClient | None = None
-        # WHIP-style signalling: the first offer goes as an HTTP POST, not over the WebSocket.
-        self._whip_task: asyncio.Task[None] | None = None
-        # The channel that carried the first offer: "whip" or "ws"; None before it is sent.
+        # SDP over HTTP: the first offer goes as an HTTP POST, not over the WebSocket.
+        self._http_offer_task: asyncio.Task[None] | None = None
+        # The channel that carried the first offer: "http" or "ws"; None before it is sent.
         self.signalling_path: str | None = None
 
     async def connect(self, timeout: float = 30.0) -> None:
@@ -144,10 +144,10 @@ class StreamingClient:
             on_talk_stream_delivery_failed=self._report_failure,
         )
 
-        if self._session_info.whip_signalling:
+        if self._session_info.sdp_over_http:
             # The offer goes as an HTTP POST while the WebSocket opens; the socket then carries only control
             # messages, unless the engine refuses the POST.
-            self._whip_task = asyncio.create_task(self._connect_via_whip())
+            self._http_offer_task = asyncio.create_task(self._connect_via_http_offer())
 
         # Connect to signalling server
         try:
@@ -233,7 +233,7 @@ class StreamingClient:
         if (
             self._peer_connection is not None
             or self._end is not None
-            or self._whip_task is not None
+            or self._http_offer_task is not None
         ):
             return
         logger.debug("Signalling connected, initializing peer connection")
@@ -574,9 +574,9 @@ class StreamingClient:
                 logger.error("Error receiving audio frame: %s", e)
                 raise
 
-    WHIP_OFFER_TIMEOUT_SECONDS = 5.0
+    HTTP_OFFER_TIMEOUT_SECONDS = 5.0
 
-    async def _connect_via_whip(self) -> None:
+    async def _connect_via_http_offer(self) -> None:
         """Offer over HTTP while the WebSocket opens.
 
         The engine is ICE-lite and learns this client's address from its connectivity checks, so the offer needs
@@ -594,7 +594,7 @@ class StreamingClient:
             offer = await pc.createOffer()
             gathering = asyncio.create_task(pc.setLocalDescription(offer))
             try:
-                answer = await self._post_whip_offer(signalling.http_url(), offer.sdp, offer.type)
+                answer = await self._post_http_offer(signalling.http_url(), offer.sdp, offer.type)
             except BaseException:
                 gathering.cancel()
                 raise
@@ -602,7 +602,7 @@ class StreamingClient:
             if self._end is not None or pc is not self._peer_connection:
                 return
             if answer is not None:
-                self.signalling_path = "whip"
+                self.signalling_path = "http"
                 await self._handle_answer(answer)
                 return
             self.signalling_path = "ws"
@@ -615,19 +615,19 @@ class StreamingClient:
             raise
         except Exception as e:
             if self._end is not None:
-                logger.debug("WHIP offer stopped by the session ending: %s", e)
+                logger.debug("HTTP offer stopped by the session ending: %s", e)
                 return
-            logger.error("WHIP offer failed: %s", e)
-            self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, f"WHIP offer failed: {e}")
+            logger.error("HTTP offer failed: %s", e)
+            self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, f"HTTP offer failed: {e}")
 
-    async def _post_whip_offer(self, url: str, sdp: str, sdp_type: str) -> dict[str, Any] | None:
+    async def _post_http_offer(self, url: str, sdp: str, sdp_type: str) -> dict[str, Any] | None:
         """POST the offer; return the answer payload, or None when the engine did not answer it."""
         body = {
             "connectionDescription": {"sdp": sdp, "type": sdp_type},
             "userUid": self._session_id,
         }
         try:
-            timeout = aiohttp.ClientTimeout(total=self.WHIP_OFFER_TIMEOUT_SECONDS)
+            timeout = aiohttp.ClientTimeout(total=self.HTTP_OFFER_TIMEOUT_SECONDS)
             async with aiohttp.ClientSession(timeout=timeout) as http:
                 async with http.post(url, json=body) as response:
                     if response.status != 201:
@@ -638,7 +638,7 @@ class StreamingClient:
                         except Exception:
                             pass
                         logger.info(
-                            "WHIP offer refused (%s, %s); offering over the WebSocket",
+                            "HTTP offer refused (%s, %s); offering over the WebSocket",
                             response.status,
                             reason,
                         )
@@ -648,19 +648,19 @@ class StreamingClient:
                     except Exception:
                         answer = None
         except asyncio.TimeoutError:
-            logger.info("WHIP offer timed out; offering over the WebSocket")
+            logger.info("HTTP offer timed out; offering over the WebSocket")
             return None
         except aiohttp.ClientError as e:
-            logger.info("WHIP offer failed (%s); offering over the WebSocket", e)
+            logger.info("HTTP offer failed (%s); offering over the WebSocket", e)
             return None
         if (
             not isinstance(answer, dict)
             or answer.get("type") != "answer"
             or not isinstance(answer.get("sdp"), str)
         ):
-            logger.info("WHIP offer got an invalid answer; offering over the WebSocket")
+            logger.info("HTTP offer got an invalid answer; offering over the WebSocket")
             return None
-        logger.info("WHIP offer answered")
+        logger.info("HTTP offer answered")
         return answer
 
     async def _create_and_send_offer(self) -> None:
@@ -859,8 +859,8 @@ class StreamingClient:
     async def _teardown(self, send_end_session: bool) -> None:
         logger.debug("Closing streaming client")
         self._is_connected = False
-        if self._whip_task is not None and not self._whip_task.done():
-            self._whip_task.cancel()
+        if self._http_offer_task is not None and not self._http_offer_task.done():
+            self._http_offer_task.cancel()
         if self._signalling_client:
             self._signalling = self._signalling_client
             if send_end_session:

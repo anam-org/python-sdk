@@ -1,4 +1,4 @@
-"""WHIP-style signalling: the first offer goes as an HTTP POST while the WebSocket opens (ENGINE-39)."""
+"""SDP over HTTP: the first offer goes as an HTTP POST while the WebSocket opens (ENGINE-39)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -17,7 +17,7 @@ from anam.types import SessionInfo
 from .fake_engine import FakeEngine, session_info_for, stays
 
 
-class FakeWhipEndpoint:
+class FakeHttpOfferEndpoint:
     """The engine's POST on the signalling URL, answered by aiortc like FakeEngine answers WebSocket offers."""
 
     def __init__(self, engine: FakeEngine) -> None:
@@ -27,7 +27,7 @@ class FakeWhipEndpoint:
         self.url = ""
         self._runner: web.AppRunner | None = None
 
-    async def __aenter__(self) -> "FakeWhipEndpoint":
+    async def __aenter__(self) -> "FakeHttpOfferEndpoint":
         app = web.Application()
         app.router.add_post("/ws", self._handle)
         self._runner = web.AppRunner(app)
@@ -46,7 +46,7 @@ class FakeWhipEndpoint:
         body = await request.json()
         self.offers.append(body)
         if self.mode == "refuse":
-            return web.json_response({"error": "whip_signalling_disabled"}, status=409)
+            return web.json_response({"error": "sdp_over_http_disabled"}, status=409)
         if self.mode == "slow":
             await asyncio.sleep(1.0)
         sdp = await self.engine._answer_with_aiortc(body["connectionDescription"])
@@ -61,10 +61,10 @@ async def engine() -> AsyncIterator[FakeEngine]:
 
 
 @pytest_asyncio.fixture
-async def whip(
+async def http_offer(
     engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[FakeWhipEndpoint]:
-    async with FakeWhipEndpoint(engine) as endpoint:
+) -> AsyncIterator[FakeHttpOfferEndpoint]:
+    async with FakeHttpOfferEndpoint(engine) as endpoint:
         monkeypatch.setattr(SignallingClient, "http_url", lambda self: endpoint.url)
         yield endpoint
 
@@ -76,10 +76,10 @@ def ice_ufrag(sdp: str) -> str:
 
 
 def test_client_metadata_declares_the_capability() -> None:
-    assert "whip_signalling" in CLIENT_METADATA["capabilities"]
+    assert "sdp_over_http" in CLIENT_METADATA["capabilities"]
 
 
-def test_session_info_reads_whip_signalling() -> None:
+def test_session_info_reads_sdp_over_http() -> None:
     base = {
         "sessionId": "s",
         "engineHost": "connect.example/t/x/v1/webrtc/engines/e",
@@ -87,12 +87,12 @@ def test_session_info_reads_whip_signalling() -> None:
         "signallingEndpoint": "/t/x/v1/webrtc/engines/e/ws",
     }
     assert SessionInfo.from_api_response(
-        {**base, "clientConfig": {"whipSignalling": True}}
-    ).whip_signalling
-    assert not SessionInfo.from_api_response({**base, "clientConfig": {}}).whip_signalling
+        {**base, "clientConfig": {"sdpOverHttp": True}}
+    ).sdp_over_http
+    assert not SessionInfo.from_api_response({**base, "clientConfig": {}}).sdp_over_http
     assert not SessionInfo.from_api_response(
-        {**base, "clientConfig": {"whipSignalling": "yes"}}
-    ).whip_signalling
+        {**base, "clientConfig": {"sdpOverHttp": "yes"}}
+    ).sdp_over_http
 
 
 def test_http_url_is_the_signalling_url_with_an_http_scheme() -> None:
@@ -112,19 +112,19 @@ def test_http_url_is_the_signalling_url_with_an_http_scheme() -> None:
 
 @pytest.mark.asyncio
 async def test_accepted_offer_connects_without_a_websocket_offer(
-    engine: FakeEngine, whip: FakeWhipEndpoint
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint
 ) -> None:
-    sc = StreamingClient(session_info_for(engine, whip_signalling=True))
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
     try:
         await sc.connect(timeout=5.0)
         pc = sc._peer_connection
         assert pc is not None
         await engine.wait_for(lambda: pc.connectionState == "connected", timeout=5.0)
 
-        assert len(whip.offers) == 1
+        assert len(http_offer.offers) == 1
         assert engine.received_actions("offer") == []
-        assert sc.signalling_path == "whip"
-        posted = whip.offers[0]["connectionDescription"]["sdp"]
+        assert sc.signalling_path == "http"
+        posted = http_offer.offers[0]["connectionDescription"]["sdp"]
         # Posted from createOffer, before gathering: no candidates, but the final ICE credentials, so a resent
         # offer is recognised by the engine.
         assert "a=candidate:" not in posted
@@ -138,21 +138,21 @@ async def test_accepted_offer_connects_without_a_websocket_offer(
 
 @pytest.mark.asyncio
 async def test_refused_offer_goes_over_the_websocket(
-    engine: FakeEngine, whip: FakeWhipEndpoint
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint
 ) -> None:
-    whip.mode = "refuse"
-    sc = StreamingClient(session_info_for(engine, whip_signalling=True))
+    http_offer.mode = "refuse"
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
     try:
         await sc.connect(timeout=5.0)
         pc = sc._peer_connection
         assert pc is not None
         await engine.wait_for(lambda: pc.connectionState == "connected", timeout=5.0)
 
-        assert len(whip.offers) == 1
+        assert len(http_offer.offers) == 1
         offers = engine.received_actions("offer")
         assert len(offers) == 1
         sent = offers[0][1]["payload"]["connectionDescription"]["sdp"]
-        assert ice_ufrag(sent) == ice_ufrag(whip.offers[0]["connectionDescription"]["sdp"])
+        assert ice_ufrag(sent) == ice_ufrag(http_offer.offers[0]["connectionDescription"]["sdp"])
         assert sc.signalling_path == "ws"
     finally:
         await sc.close()
@@ -160,11 +160,11 @@ async def test_refused_offer_goes_over_the_websocket(
 
 @pytest.mark.asyncio
 async def test_unanswered_offer_falls_back_after_the_timeout(
-    engine: FakeEngine, whip: FakeWhipEndpoint, monkeypatch: pytest.MonkeyPatch
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    whip.mode = "slow"
-    monkeypatch.setattr(StreamingClient, "WHIP_OFFER_TIMEOUT_SECONDS", 0.2)
-    sc = StreamingClient(session_info_for(engine, whip_signalling=True))
+    http_offer.mode = "slow"
+    monkeypatch.setattr(StreamingClient, "HTTP_OFFER_TIMEOUT_SECONDS", 0.2)
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
     try:
         await sc.connect(timeout=5.0)
         pc = sc._peer_connection
@@ -177,13 +177,13 @@ async def test_unanswered_offer_falls_back_after_the_timeout(
 
 
 @pytest.mark.asyncio
-async def test_session_without_whip_signalling_never_posts(
-    engine: FakeEngine, whip: FakeWhipEndpoint
+async def test_session_without_sdp_over_http_never_posts(
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint
 ) -> None:
     sc = StreamingClient(session_info_for(engine))
     try:
         await sc.connect(timeout=5.0)
-        assert whip.offers == []
+        assert http_offer.offers == []
         assert len(engine.received_actions("offer")) == 1
         assert sc.signalling_path == "ws"
     finally:
@@ -191,18 +191,18 @@ async def test_session_without_whip_signalling_never_posts(
 
 
 @pytest.mark.asyncio
-async def test_close_while_the_offer_is_posted_stops_the_whip_task(
-    engine: FakeEngine, whip: FakeWhipEndpoint
+async def test_close_while_the_offer_is_posted_stops_the_http_offer_task(
+    engine: FakeEngine, http_offer: FakeHttpOfferEndpoint
 ) -> None:
-    whip.mode = "slow"
-    sc = StreamingClient(session_info_for(engine, whip_signalling=True))
+    http_offer.mode = "slow"
+    sc = StreamingClient(session_info_for(engine, sdp_over_http=True))
     connecting = asyncio.create_task(sc.connect(timeout=5.0))
-    await engine.wait_for(lambda: len(whip.offers) == 1)
+    await engine.wait_for(lambda: len(http_offer.offers) == 1)
 
     await sc.close()
 
     with pytest.raises(SessionError):
         await asyncio.wait_for(connecting, 3.0)
-    assert sc._whip_task is not None
-    await asyncio.wait_for(asyncio.gather(sc._whip_task, return_exceptions=True), 3.0)
+    assert sc._http_offer_task is not None
+    await asyncio.wait_for(asyncio.gather(sc._http_offer_task, return_exceptions=True), 3.0)
     assert await stays(lambda: engine.received_actions("offer") == [], 0.3)

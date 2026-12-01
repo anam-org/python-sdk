@@ -12,13 +12,13 @@ from .types import ClientOptions, PersonaConfig, SessionInfo, SessionOptions
 logger = logging.getLogger(__name__)
 
 # Listed in clientMetadata.capabilities when this client can POST its first offer to the signalling URL
-# (WHIP-style signalling). The engine offers it only to clients that declare it.
-WHIP_SIGNALLING_CAPABILITY = "whip_signalling"
+# (SDP over HTTP). The engine offers it only to clients that declare it.
+SDP_OVER_HTTP_CAPABILITY = "sdp_over_http"
 
 CLIENT_METADATA = {
     "client": "python-sdk",
     "version": __version__,
-    "capabilities": [WHIP_SIGNALLING_CAPABILITY],
+    "capabilities": [SDP_OVER_HTTP_CAPABILITY],
 }
 
 

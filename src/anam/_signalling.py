@@ -175,7 +175,7 @@ class SignallingClient:
         return f"{base_url}?session_id={self._session_id}"
 
     def http_url(self) -> str:
-        """The signalling URL with an http(s) scheme: the WHIP-style offer is POSTed here."""
+        """The signalling URL with an http(s) scheme: the SDP over HTTP offer is POSTed here."""
         url = self._construct_websocket_url()
         if url.startswith("wss://"):
             return "https://" + url[len("wss://") :]
