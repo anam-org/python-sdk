@@ -119,6 +119,10 @@ class StreamingClient:
         self._signalling: SignallingClient | None = None
         # SDP over HTTP: the first offer goes as an HTTP POST, not over the WebSocket.
         self._http_offer_task: asyncio.Task[None] | None = None
+        # CONNECTION_ESTABLISHED waits for both the peer connection and the signalling socket: with SDP over HTTP
+        # the peer connection can connect before the socket opens, and a socket that then fails ends the connect.
+        self._signalling_opened = False
+        self._established_announced = False
         # The channel that carried the first offer: "http" or "ws"; None before it is sent.
         self.signalling_path: str | None = None
 
@@ -152,6 +156,8 @@ class StreamingClient:
         # Connect to signalling server
         try:
             await self._signalling_client.connect()
+            self._signalling_opened = True
+            self._announce_established()
         except Exception as e:
             if self._end is None:
                 raise
@@ -481,6 +487,14 @@ class StreamingClient:
             return
         self._is_connected = True
         self._connection_ready.set()
+        self._announce_established()
+
+    def _announce_established(self) -> None:
+        if not self._is_connected or not self._signalling_opened or self._established_announced:
+            return
+        if self._end is not None:
+            return
+        self._established_announced = True
         if self._on_connection_established:
             asyncio.create_task(self._on_connection_established())
 
@@ -592,13 +606,20 @@ class StreamingClient:
             if pc is None or signalling is None:
                 return
             offer = await pc.createOffer()
+            # Never cancelled: aiortc does not close the sockets it opened for gathering when gathering is cut
+            # short, so a cancel or a peer-connection close mid-gathering would leak them. Teardown waits for this
+            # task before it closes the peer connection.
             gathering = asyncio.create_task(pc.setLocalDescription(offer))
             try:
                 answer = await self._post_http_offer(signalling.http_url(), offer.sdp, offer.type)
             except BaseException:
-                gathering.cancel()
+                await asyncio.gather(gathering, return_exceptions=True)
                 raise
-            await gathering
+            try:
+                await asyncio.shield(gathering)
+            except asyncio.CancelledError:
+                await asyncio.gather(gathering, return_exceptions=True)
+                raise
             if self._end is not None or pc is not self._peer_connection:
                 return
             if answer is not None:
@@ -627,9 +648,14 @@ class StreamingClient:
             "userUid": self._session_id,
         }
         try:
-            timeout = aiohttp.ClientTimeout(total=self.HTTP_OFFER_TIMEOUT_SECONDS)
-            async with aiohttp.ClientSession(timeout=timeout) as http:
-                async with http.post(url, json=body) as response:
+            # asyncio.timeout, not aiohttp.ClientTimeout: aiohttp rounds deadlines of 5 s and more up to the next
+            # whole second.
+            async with (
+                asyncio.timeout(self.HTTP_OFFER_TIMEOUT_SECONDS),
+                aiohttp.ClientSession() as http,
+            ):
+                # The status of the signalling URL alone selects the fallback; never resend the SDP elsewhere.
+                async with http.post(url, json=body, allow_redirects=False) as response:
                     if response.status != 201:
                         reason = "http_status"
                         try:
@@ -647,7 +673,7 @@ class StreamingClient:
                         answer = await response.json(content_type=None)
                     except Exception:
                         answer = None
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.info("HTTP offer timed out; offering over the WebSocket")
             return None
         except aiohttp.ClientError as e:
@@ -859,8 +885,13 @@ class StreamingClient:
     async def _teardown(self, send_end_session: bool) -> None:
         logger.debug("Closing streaming client")
         self._is_connected = False
-        if self._http_offer_task is not None and not self._http_offer_task.done():
-            self._http_offer_task.cancel()
+        http_offer_task = self._http_offer_task
+        if http_offer_task is not None:
+            # Wait for it before closing the peer connection: it lets aiortc's gathering finish, so the gathering
+            # sockets are released. Gathering is bounded by aiortc's own timeouts.
+            if not http_offer_task.done():
+                http_offer_task.cancel()
+            await asyncio.gather(http_offer_task, return_exceptions=True)
         if self._signalling_client:
             self._signalling = self._signalling_client
             if send_end_session:

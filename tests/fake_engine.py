@@ -28,6 +28,9 @@ class FakeEngine:
         self.hold_heartbeat_answers: asyncio.Event | None = None
         self.answer_offers: Literal["none", "fake", "aiortc"] = "fake"
         self.peers: list[RTCPeerConnection] = []
+        # Answers by the offer's ICE ufrag: like the real engine, a resent offer (same ICE credentials) gets the
+        # same answer from the same peer instead of a second peer connection.
+        self.answers_by_ufrag: dict[str, str] = {}
         self._server: Server | None = None
 
     async def __aenter__(self) -> "FakeEngine":
@@ -105,6 +108,16 @@ class FakeEngine:
             )
 
     async def _answer_with_aiortc(self, offer: dict[str, str]) -> str:
+        ufrag = next(
+            (
+                line.split(":", 1)[1]
+                for line in offer["sdp"].splitlines()
+                if line.startswith("a=ice-ufrag:")
+            ),
+            None,
+        )
+        if ufrag is not None and ufrag in self.answers_by_ufrag:
+            return self.answers_by_ufrag[ufrag]
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.peers.append(peer)
         await peer.setRemoteDescription(RTCSessionDescription(sdp=offer["sdp"], type=offer["type"]))
@@ -113,6 +126,8 @@ class FakeEngine:
                 transceiver.sender.replaceTrack(VideoStreamTrack())
                 transceiver.direction = "sendonly"
         await peer.setLocalDescription(await peer.createAnswer())
+        if ufrag is not None:
+            self.answers_by_ufrag[ufrag] = peer.localDescription.sdp
         return peer.localDescription.sdp
 
     async def close_peer(self) -> None:
