@@ -28,6 +28,9 @@ class FakeEngine:
         self.hold_heartbeat_answers: asyncio.Event | None = None
         self.answer_offers: Literal["none", "fake", "aiortc"] = "fake"
         self.peers: list[RTCPeerConnection] = []
+        # Answers by the offer's ICE ufrag: like the real engine, a resent offer (same ICE credentials) gets the
+        # same answer from the same peer instead of a second peer connection.
+        self.answers_by_ufrag: dict[str, asyncio.Future[str]] = {}
         self._server: Server | None = None
 
     async def __aenter__(self) -> "FakeEngine":
@@ -105,6 +108,24 @@ class FakeEngine:
             )
 
     async def _answer_with_aiortc(self, offer: dict[str, str]) -> str:
+        ufrag = next(
+            (
+                line.split(":", 1)[1]
+                for line in offer["sdp"].splitlines()
+                if line.startswith("a=ice-ufrag:")
+            ),
+            None,
+        )
+        if ufrag is None:
+            return await self._new_aiortc_answer(offer)
+        pending = self.answers_by_ufrag.get(ufrag)
+        if pending is None:
+            # Registered before the first await, so an overlapping resend waits for this same answer.
+            pending = asyncio.ensure_future(self._new_aiortc_answer(offer))
+            self.answers_by_ufrag[ufrag] = pending
+        return await asyncio.shield(pending)
+
+    async def _new_aiortc_answer(self, offer: dict[str, str]) -> str:
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.peers.append(peer)
         await peer.setRemoteDescription(RTCSessionDescription(sdp=offer["sdp"], type=offer["type"]))

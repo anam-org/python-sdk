@@ -117,6 +117,14 @@ class StreamingClient:
         self._notified = False
         self._finished = False
         self._signalling: SignallingClient | None = None
+        # SDP over HTTP: the first offer goes as an HTTP POST, not over the WebSocket.
+        self._http_offer_task: asyncio.Task[None] | None = None
+        # CONNECTION_ESTABLISHED waits for both the peer connection and the signalling socket: with SDP over HTTP
+        # the peer connection can connect before the socket opens, and a socket that then fails ends the connect.
+        self._signalling_opened = False
+        self._established_announced = False
+        # The channel that carried the first offer: "http" or "ws"; None before it is sent.
+        self.signalling_path: str | None = None
 
     async def connect(self, timeout: float = 30.0) -> None:
         """Start the streaming connection.
@@ -140,9 +148,16 @@ class StreamingClient:
             on_talk_stream_delivery_failed=self._report_failure,
         )
 
+        if self._session_info.sdp_over_http:
+            # The offer goes as an HTTP POST while the WebSocket opens; the socket then carries only control
+            # messages, unless the engine refuses the POST.
+            self._http_offer_task = asyncio.create_task(self._connect_via_http_offer())
+
         # Connect to signalling server
         try:
             await self._signalling_client.connect()
+            self._signalling_opened = True
+            self._announce_established()
         except Exception as e:
             if self._end is None:
                 raise
@@ -221,7 +236,11 @@ class StreamingClient:
             _notifying.reset(token)
 
     async def _on_signalling_open(self) -> None:
-        if self._peer_connection is not None or self._end is not None:
+        if (
+            self._peer_connection is not None
+            or self._end is not None
+            or self._http_offer_task is not None
+        ):
             return
         logger.debug("Signalling connected, initializing peer connection")
         await self._init_peer_connection()
@@ -468,6 +487,14 @@ class StreamingClient:
             return
         self._is_connected = True
         self._connection_ready.set()
+        self._announce_established()
+
+    def _announce_established(self) -> None:
+        if not self._is_connected or not self._signalling_opened or self._established_announced:
+            return
+        if self._end is not None:
+            return
+        self._established_announced = True
         if self._on_connection_established:
             asyncio.create_task(self._on_connection_established())
 
@@ -561,6 +588,131 @@ class StreamingClient:
                 logger.error("Error receiving audio frame: %s", e)
                 raise
 
+    HTTP_OFFER_TIMEOUT_SECONDS = 5.0
+
+    async def _connect_via_http_offer(self) -> None:
+        """Offer over HTTP while the WebSocket opens.
+
+        The engine is ICE-lite and learns this client's address from its connectivity checks, so the offer needs
+        no candidates: it is POSTed straight from createOffer while aiortc gathers, which overlaps the gathering
+        (TURN allocation included) with the request. If the engine refuses the POST, or its answer never arrives,
+        the gathered offer goes over the WebSocket instead; the engine recognises a resent offer by its ICE
+        credentials and answers it once.
+        """
+        try:
+            await self._init_peer_connection()
+            pc = self._peer_connection
+            signalling = self._signalling_client
+            if pc is None or signalling is None:
+                return
+            offer = await pc.createOffer()
+            # Never cancelled: aiortc does not close the sockets it opened for gathering when gathering is cut
+            # short, so a cancel or a peer-connection close mid-gathering would leak them. Teardown waits for this
+            # task before it closes the peer connection.
+            gathering = asyncio.create_task(pc.setLocalDescription(offer))
+            # Retrieve its outcome even if a second cancel stops the waits below, so asyncio never logs an
+            # unretrieved exception.
+            gathering.add_done_callback(lambda task: task.cancelled() or task.exception())
+            try:
+                answer = await self._post_http_offer(signalling.http_url(), offer.sdp, offer.type)
+            except BaseException:
+                # asyncio.wait never cancels what it waits for, unlike gather.
+                await asyncio.wait({gathering})
+                raise
+            try:
+                await asyncio.shield(gathering)
+            except asyncio.CancelledError:
+                await asyncio.wait({gathering})
+                raise
+            if self._end is not None or pc is not self._peer_connection:
+                return
+            if answer is not None:
+                self.signalling_path = "http"
+                await self._handle_answer(answer)
+                if pc.localDescription is not None:
+                    await self._send_relay_candidates(signalling, pc.localDescription.sdp)
+                return
+            self.signalling_path = "ws"
+            local = pc.localDescription
+            if local is None:
+                raise SessionError("No local description after gathering")
+            # Buffered by the signalling client until the socket opens.
+            await signalling.send_offer(sdp=local.sdp, sdp_type=local.type)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if self._end is not None:
+                logger.debug("HTTP offer stopped by the session ending: %s", e)
+                return
+            logger.error("HTTP offer failed: %s", e)
+            self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, f"HTTP offer failed: {e}")
+
+    async def _send_relay_candidates(self, signalling: SignallingClient, sdp: str) -> None:
+        """Send the relay candidates of an offer the engine answered over HTTP, over the WebSocket.
+
+        The POSTed offer had no candidates, and aiortc does not trickle, so without this the engine never sees
+        this client's candidates. It connects without them (ICE-lite), but it labels a TURN session only by
+        matching a relay candidate. The signalling client buffers them until the socket opens.
+        """
+        mline_index = -1
+        mid: str | None = None
+        for line in sdp.splitlines():
+            if line.startswith("m="):
+                mline_index += 1
+                mid = None
+            elif line.startswith("a=mid:"):
+                mid = line[len("a=mid:") :]
+            elif line.startswith("a=candidate:") and " typ relay" in line:
+                await signalling.send_ice_candidate(line[len("a=") :], mid, max(mline_index, 0))
+
+    async def _post_http_offer(self, url: str, sdp: str, sdp_type: str) -> dict[str, Any] | None:
+        """POST the offer; return the answer payload, or None when the engine did not answer it."""
+        body = {
+            "connectionDescription": {"sdp": sdp, "type": sdp_type},
+            "userUid": self._session_id,
+        }
+        try:
+            # asyncio.timeout, not aiohttp.ClientTimeout: aiohttp rounds deadlines of 5 s and more up to the next
+            # whole second.
+            async with (
+                asyncio.timeout(self.HTTP_OFFER_TIMEOUT_SECONDS),
+                aiohttp.ClientSession() as http,
+            ):
+                # The status of the signalling URL alone selects the fallback; never resend the SDP elsewhere.
+                async with http.post(url, json=body, allow_redirects=False) as response:
+                    if response.status != 201:
+                        reason = "http_status"
+                        try:
+                            error = (await response.json(content_type=None)).get("error")
+                            reason = error if isinstance(error, str) else reason
+                        except Exception:
+                            pass
+                        logger.info(
+                            "HTTP offer refused (%s, %s); offering over the WebSocket",
+                            response.status,
+                            reason,
+                        )
+                        return None
+                    try:
+                        answer = await response.json(content_type=None)
+                    except Exception:
+                        answer = None
+        except TimeoutError:
+            logger.info("HTTP offer timed out; offering over the WebSocket")
+            return None
+        except aiohttp.ClientError as e:
+            logger.info("HTTP offer failed (%s); offering over the WebSocket", e)
+            return None
+        if (
+            not isinstance(answer, dict)
+            or answer.get("type") != "answer"
+            or not isinstance(answer.get("sdp"), str)
+        ):
+            logger.info("HTTP offer got an invalid answer; offering over the WebSocket")
+            return None
+        logger.info("HTTP offer answered")
+        return answer
+
     async def _create_and_send_offer(self) -> None:
         """Create and send WebRTC offer."""
         if not self._peer_connection or not self._signalling_client:
@@ -575,6 +727,7 @@ class StreamingClient:
         local_desc = self._peer_connection.localDescription
 
         logger.debug("Sending WebRTC offer")
+        self.signalling_path = "ws"
         await self._signalling_client.send_offer(
             sdp=local_desc.sdp,
             sdp_type=local_desc.type,
@@ -756,6 +909,13 @@ class StreamingClient:
     async def _teardown(self, send_end_session: bool) -> None:
         logger.debug("Closing streaming client")
         self._is_connected = False
+        http_offer_task = self._http_offer_task
+        if http_offer_task is not None:
+            # Wait for it before closing the peer connection: it lets aiortc's gathering finish, so the gathering
+            # sockets are released. Gathering is bounded by aiortc's own timeouts.
+            if not http_offer_task.done():
+                http_offer_task.cancel()
+            await asyncio.gather(http_offer_task, return_exceptions=True)
         if self._signalling_client:
             self._signalling = self._signalling_client
             if send_end_session:
