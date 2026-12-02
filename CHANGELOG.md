@@ -6,6 +6,36 @@ This project adheres to [Semantic Versioning](https://semver.org/) and uses [Con
 
 <!-- version list -->
 
+## v0.14.0-alpha.1 (2026-12-02)
+
+### Bug Fixes
+
+- **signalling**: Release gathering on teardown and announce the connection after the socket opens
+  (ENGINE-39)
+  ([`98162c8`](https://github.com/anam-org/python-sdk/commit/98162c80b6c79ea4c28902b580450a51202ec789))
+
+- **signalling**: Send relay candidates after an accepted HTTP answer (ENGINE-39)
+  ([`ddb8dec`](https://github.com/anam-org/python-sdk/commit/ddb8dec4f91798506d1b6123d32a1f322ee0e45c))
+
+### Features
+
+- Offer over HTTP (WHIP-style) when the engine enables it (ENGINE-39)
+  ([`9b5ca7a`](https://github.com/anam-org/python-sdk/commit/9b5ca7aafcf57889c3444cc81fbded6264ebb22e))
+
+### Refactoring
+
+- **signalling**: Rename WHIP-style signalling to SDP over HTTP (ENGINE-39)
+  ([`59026fb`](https://github.com/anam-org/python-sdk/commit/59026fbae74f897279b50f684540f01e31a39de8))
+
+### Testing
+
+- **signalling**: Fall back to the WebSocket on an invalid 201 answer (ENGINE-39)
+  ([`728aeb9`](https://github.com/anam-org/python-sdk/commit/728aeb9202ec12b8baa78c73278b34310d253033))
+
+- **signalling**: Tighten the SDP over HTTP tests (ENGINE-39)
+  ([`cbf24d6`](https://github.com/anam-org/python-sdk/commit/cbf24d6651dab48e27bcb664e0a1a8a92d22e3b5))
+
+
 ## v0.13.1 (2026-11-27)
 
 
