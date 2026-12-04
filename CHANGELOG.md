@@ -6,6 +6,27 @@ This project adheres to [Semantic Versioning](https://semver.org/) and uses [Con
 
 <!-- version list -->
 
+## v0.16.0-alpha.1 (2026-12-04)
+
+### Documentation
+
+- **client**: Drop the server-warning handler note
+  ([#85](https://github.com/anam-org/python-sdk/pull/85),
+  [`9f9ddac`](https://github.com/anam-org/python-sdk/commit/9f9ddac0a08e004f4203bd913202d7cb1503678c))
+
+### Features
+
+- **client**: Emit server warning signalling messages on AnamClient
+  ([#85](https://github.com/anam-org/python-sdk/pull/85),
+  [`9f9ddac`](https://github.com/anam-org/python-sdk/commit/9f9ddac0a08e004f4203bd913202d7cb1503678c))
+
+### Testing
+
+- **client**: Cover server warnings through the live session wrapper
+  ([#85](https://github.com/anam-org/python-sdk/pull/85),
+  [`9f9ddac`](https://github.com/anam-org/python-sdk/commit/9f9ddac0a08e004f4203bd913202d7cb1503678c))
+
+
 ## v0.15.0 (2026-12-04)
 
 
