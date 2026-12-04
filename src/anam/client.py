@@ -516,12 +516,7 @@ class AnamClient:
         await self._emit(AnamEvent.SESSION_READY)
 
     async def _handle_server_warning(self, payload: str) -> None:
-        """Handle a signalling warning from the server.
-
-        The handler runs on the signalling receive path, like the other
-        session callbacks. Keep it short, or schedule longer work with
-        ``asyncio.create_task``.
-        """
+        """Handle a signalling warning from the server."""
         await self._emit(AnamEvent.SERVER_WARNING, payload)
 
     async def _handle_talk_stream_interrupted(self, correlation_id: str) -> None:
