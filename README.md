@@ -163,6 +163,16 @@ async with client.connect(session_options=session_options) as session:
 
 **Daily tokens.** Mint meeting tokens through your own Daily app (Daily REST API or a server you control); the SDK never does this for you. A Daily meeting token is bound to the room it was minted for, so the `token` you pass must be minted for the same `room_url` — passing a token minted for a different room will fail at join time with a 403. For public rooms (no token required) you can omit `token` entirely.
 
+**Daily app messages.** With `EgressDailyOptions(protocol="daily_app_message")`, a bot in the Daily room drives the avatar with Daily app messages, so the SDK opens no signalling or WebRTC connection. Start and stop such a session with `start_session()`:
+
+```python
+session_info = await client.start_session(session_options)
+try:
+    ...  # the bot in the room sends TTS audio to the avatar
+finally:
+    await client.stop_session(session_info.session_id)
+```
+
 ## Output Video Dimensions
 
 Optional. Request a specific output resolution via `video_width` / `video_height` on `SessionOptions`. Both must be set together (or both left unset); unsupported model/resolution combinations are rejected by the API. When unset, output defaults to landscape for the avatar model.

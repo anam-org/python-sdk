@@ -21,6 +21,7 @@ from anam import (
     Session,
     SessionOptions,
 )
+from anam._api import CLIENT_METADATA
 from anam.errors import ConfigurationError, SessionError
 from anam.types import SessionInfo
 
@@ -137,8 +138,8 @@ class TestCoreApiClientSessionBody:
         class _Resp:
             status = 201
 
-            async def json(self) -> dict:
-                return response_payload
+            async def text(self) -> str:
+                return json.dumps(response_payload)
 
             async def __aenter__(self) -> "_Resp":
                 return self
@@ -190,7 +191,7 @@ class TestCoreApiClientSessionBody:
     async def test_pre_minted_session_token_uses_snapshot_only(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from anam._api import CLIENT_METADATA, CoreApiClient
+        from anam._api import CoreApiClient
 
         captured: dict[str, Any] = {}
         monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
@@ -235,6 +236,379 @@ class TestCoreApiClientSessionBody:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }
+
+
+# Stands in for a response without a JSON body.
+_NO_BODY = object()
+
+
+class TestRestOnlySession:
+    """start_session / stop_session call the REST API only."""
+
+    ROOM_URL = "https://example.daily.co/room"
+
+    @staticmethod
+    def _fake_session(captured: list[dict[str, Any]], status: int = 200, payload: Any = None):
+        response_payload = (
+            None
+            if payload is _NO_BODY
+            else payload
+            if payload is not None
+            else {
+                "sessionId": "sess-1",
+                "engineHost": "engine.example",
+                "engineProtocol": "https",
+                "signallingEndpoint": "/ws",
+                "region": "eu",
+            }
+        )
+
+        class _Resp:
+            def __init__(self) -> None:
+                self.status = status
+
+            async def text(self) -> str:
+                if response_payload is None:
+                    return ""
+                if isinstance(response_payload, str):
+                    return response_payload
+                return json.dumps(response_payload)
+
+            async def __aenter__(self) -> "_Resp":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+        class _Session:
+            async def __aenter__(self) -> "_Session":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+            def post(self, url: str, headers=None, json=None):  # noqa: A002
+                captured.append({"url": url, "headers": headers, "body": json})
+                return _Resp()
+
+        return _Session
+
+    def _client(self, **option_kwargs: Any) -> AnamClient:
+        return AnamClient(
+            api_key="test-key",
+            persona_config=PersonaConfig(persona_id="p", enable_audio_passthrough=True),
+            options=ClientOptions(api_base_url="https://api.example", **option_kwargs),
+        )
+
+    def _session_options(self) -> SessionOptions:
+        return SessionOptions(
+            enable_session_replay=False,
+            egress=EgressOptions(
+                mode="daily",
+                daily=EgressDailyOptions(
+                    room_url=self.ROOM_URL,
+                    token="avatar-token",
+                    user_name="anam-avatar",
+                    protocol="daily_app_message",
+                ),
+            ),
+        )
+
+    @pytest.mark.asyncio
+    async def test_start_session_posts_the_session_request_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        streaming = MagicMock()
+        monkeypatch.setattr("anam.client.StreamingClient", streaming)
+        client = self._client(client_label="Pipecat:AnamTransport", environment={"podName": "p1"})
+
+        info = await client.start_session(self._session_options())
+
+        assert isinstance(info, SessionInfo)
+        assert info.session_id == "sess-1"
+        assert info.region == "eu"
+        assert [c["url"] for c in captured] == ["https://api.example/v1/engine/session"]
+        body = captured[0]["body"]
+        assert body["clientLabel"] == "Pipecat:AnamTransport"
+        assert body["environment"] == {"podName": "p1"}
+        assert body["sessionOptions"]["egress"]["daily"]["protocol"] == "daily_app_message"
+        # The client declares its default capabilities; the server decides per session type.
+        assert body["clientMetadata"] == CLIENT_METADATA
+        assert captured[0]["headers"]["Authorization"] == "Bearer test-key"
+        streaming.assert_not_called()
+        assert client.is_streaming is False
+
+    @pytest.mark.asyncio
+    async def test_start_session_maps_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from anam.errors import ErrorCode
+
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "aiohttp.ClientSession",
+            self._fake_session(
+                captured, status=429, payload={"error": "Concurrent session limit reached"}
+            ),
+        )
+
+        with pytest.raises(SessionError) as exc_info:
+            await self._client().start_session(self._session_options())
+
+        assert exc_info.value.code == ErrorCode.CONCURRENT_SESSION_LIMIT
+
+    @pytest.mark.asyncio
+    async def test_stop_session_posts_the_stop_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured, payload={}))
+        client = self._client(request_headers={"x-extra": "1"})
+
+        await client.stop_session("sess-1")
+
+        assert captured == [
+            {
+                "url": "https://api.example/v1/sessions/sess-1/stop",
+                "headers": {
+                    "x-extra": "1",
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-key",
+                },
+                "body": None,
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_stop_session_accepts_an_empty_body(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "aiohttp.ClientSession", self._fake_session(captured, status=204, payload=_NO_BODY)
+        )
+
+        await self._client().stop_session("sess-1")
+
+        assert [c["url"] for c in captured] == ["https://api.example/v1/sessions/sess-1/stop"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "payload", "error_type", "match"),
+        [
+            (401, {"error": "Invalid API key"}, "AuthenticationError", "Invalid API key"),
+            (400, {"error": "Invalid session id"}, "SessionError", "Invalid request"),
+            (404, {"error": "Session not found"}, "AnamError", "Failed to stop session"),
+        ],
+    )
+    async def test_stop_session_maps_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status: int,
+        payload: dict[str, Any],
+        error_type: str,
+        match: str,
+    ) -> None:
+        from anam import errors
+
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "aiohttp.ClientSession", self._fake_session(captured, status=status, payload=payload)
+        )
+
+        with pytest.raises(getattr(errors, error_type), match=match) as exc_info:
+            await self._client().stop_session("sess-1")
+
+        assert exc_info.value.status_code == status
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "payload"),
+        [
+            (502, "<html>Bad Gateway</html>"),
+            (500, ["not", "an", "object"]),
+            (201, "not json"),
+        ],
+        ids=["html-error", "non-object-error", "non-json-success"],
+    )
+    async def test_start_session_maps_a_body_that_is_not_a_json_object(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, payload: Any
+    ) -> None:
+        from anam.errors import AnamError
+
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "aiohttp.ClientSession", self._fake_session(captured, status=status, payload=payload)
+        )
+
+        with pytest.raises(AnamError, match="Failed to start session") as exc_info:
+            await self._client().start_session(self._session_options())
+
+        assert exc_info.value.status_code == status
+
+    @pytest.mark.asyncio
+    async def test_stop_session_ignores_the_body_of_a_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        captured: list[dict[str, Any]] = []
+        text_reads = 0
+
+        class _Resp:
+            status = 200
+
+            async def text(self) -> str:
+                nonlocal text_reads
+                text_reads += 1
+                await asyncio.sleep(10)
+                return "OK"
+
+            async def __aenter__(self) -> "_Resp":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+        class _Session:
+            async def __aenter__(self) -> "_Session":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+            def post(self, url: str, headers=None, json=None):  # noqa: A002
+                captured.append({"url": url, "headers": headers, "body": json})
+                return _Resp()
+
+        monkeypatch.setattr("aiohttp.ClientSession", _Session)
+        monkeypatch.setattr("anam._api.REST_TIMEOUT_SECONDS", 0.01)
+
+        # A stalled success body must not block or time out an accepted stop.
+        await self._client().stop_session("sess-1")
+
+        assert len(captured) == 1
+        assert text_reads == 0
+
+    @pytest.mark.asyncio
+    async def test_stop_session_keeps_a_gateway_error_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from anam.errors import AnamError
+
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "aiohttp.ClientSession",
+            self._fake_session(captured, status=502, payload="<html>Bad Gateway</html>"),
+        )
+
+        with pytest.raises(AnamError, match="Failed to stop session") as exc_info:
+            await self._client().stop_session("sess-1")
+
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.details == {"response": {"body": "<html>Bad Gateway</html>"}}
+
+    @pytest.mark.asyncio
+    async def test_stop_session_times_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import asyncio
+
+        from anam.errors import AnamError, ErrorCode
+
+        # Hang before the status is available so a successful stop still times out
+        # when the server never answers (body reads are skipped on 2xx).
+        class _HangingPost:
+            async def __aenter__(self) -> "_HangingPost":
+                await asyncio.sleep(10)
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+            @property
+            def status(self) -> int:
+                return 200
+
+            async def text(self) -> str:
+                return ""
+
+        class _HangingClientSession:
+            async def __aenter__(self) -> "_HangingClientSession":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+            def post(self, url: str, headers=None, json=None):  # noqa: A002
+                return _HangingPost()
+
+        monkeypatch.setattr("aiohttp.ClientSession", _HangingClientSession)
+        monkeypatch.setattr("anam._api.REST_TIMEOUT_SECONDS", 0.01)
+
+        with pytest.raises(AnamError, match="Failed to stop session") as exc_info:
+            await self._client().stop_session("sess-1")
+
+        assert exc_info.value.code == ErrorCode.TIMEOUT_ERROR
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "session_options",
+        [
+            SessionOptions(),
+            SessionOptions(
+                egress=EgressOptions(
+                    mode="daily",
+                    daily=EgressDailyOptions(room_url=ROOM_URL, protocol="anam-sdk"),
+                )
+            ),
+        ],
+        ids=["no-egress", "anam-sdk-protocol"],
+    )
+    async def test_start_session_rejects_a_session_this_sdk_must_stream(
+        self, monkeypatch: pytest.MonkeyPatch, session_options: SessionOptions
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+
+        with pytest.raises(ConfigurationError, match="daily_app_message"):
+            await self._client().start_session(session_options)
+
+        assert captured == []
+
+    @pytest.mark.asyncio
+    async def test_start_session_rejects_a_session_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        client = AnamClient(
+            session_token="header.payload.signature",
+            options=ClientOptions(api_base_url="https://api.example"),
+        )
+
+        with pytest.raises(ConfigurationError, match="api_key"):
+            await client.start_session(self._session_options())
+
+        assert captured == []
+
+    @pytest.mark.asyncio
+    async def test_connect_rejects_a_daily_app_message_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        streaming = MagicMock()
+        monkeypatch.setattr("anam.client.StreamingClient", streaming)
+        client = self._client()
+
+        with pytest.raises(ConfigurationError, match="start_session"):
+            await client.connect_async(self._session_options())
+        with pytest.raises(ConfigurationError, match="start_session"):
+            async with client.connect(self._session_options()):
+                pass
+
+        assert captured == []
+        streaming.assert_not_called()
+        assert client.is_streaming is False
 
 
 class TestAnamClientEvents:
@@ -675,6 +1049,28 @@ class TestSessionOptions:
             "egress",
             "showAIAvatarDisclosure",
         ]
+
+    def test_daily_egress_protocol_is_serialized_only_when_set(self) -> None:
+        default = EgressDailyOptions(room_url="https://example.daily.co/room")
+        app_message = EgressDailyOptions(
+            room_url="https://example.daily.co/room", protocol="daily_app_message"
+        )
+
+        assert "protocol" not in default.to_dict()
+        assert app_message.to_dict() == {
+            "roomUrl": "https://example.daily.co/room",
+            "protocol": "daily_app_message",
+        }
+
+    @pytest.mark.parametrize("protocol", ["daily-app-message", ""])
+    def test_invalid_daily_egress_protocol_raises_value_error(self, protocol: str) -> None:
+        with pytest.raises(
+            ValueError, match='protocol must be either "anam-sdk" or "daily_app_message"'
+        ):
+            EgressDailyOptions(
+                room_url="https://example.daily.co/room",
+                protocol=protocol,  # type: ignore[arg-type]
+            )
 
     def test_invalid_video_quality_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match='video_quality must be either "high" or "auto"'):
