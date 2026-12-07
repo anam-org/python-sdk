@@ -447,8 +447,9 @@ class TestRestOnlySession:
         assert exc_info.value.status_code == status
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [200, 201, 202, 204])
     async def test_stop_session_ignores_the_body_of_a_success(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, status: int
     ) -> None:
         import asyncio
 
@@ -456,7 +457,8 @@ class TestRestOnlySession:
         text_reads = 0
 
         class _Resp:
-            status = 200
+            def __init__(self) -> None:
+                self.status = status
 
             async def text(self) -> str:
                 nonlocal text_reads

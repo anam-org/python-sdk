@@ -135,7 +135,7 @@ class CoreApiClient:
             "Failed to stop session",
             read_body_on_success=False,
         )
-        if status not in (200, 201, 204):
+        if not _is_success(status):
             _raise_for_error(status, _parse_error_body(text), "Failed to stop session")
         logger.info("Session stopped: %s", session_id)
 
@@ -158,7 +158,7 @@ async def _post(
 ) -> tuple[int, str]:
     """POST to the Anam REST API and return the status and the raw body.
 
-    When ``read_body_on_success`` is false, a 2xx response returns an empty body string
+    When ``read_body_on_success`` is false, any 2xx response returns an empty body string
     without waiting for the response payload (used by ``stop_session``).
 
     Raises:
@@ -171,7 +171,7 @@ async def _post(
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, headers=headers, json=body) as response:
                     status = response.status
-                    if status in (200, 201, 204) and not read_body_on_success:
+                    if _is_success(status) and not read_body_on_success:
                         return status, ""
                     return status, await response.text()
     except TimeoutError as exc:
@@ -179,6 +179,11 @@ async def _post(
             f"{failure}: no response within {REST_TIMEOUT_SECONDS:g} s",
             ErrorCode.TIMEOUT_ERROR,
         ) from exc
+
+
+def _is_success(status: int) -> bool:
+    """Whether an HTTP status is a 2xx success."""
+    return 200 <= status < 300
 
 
 def _parse_json_object(text: str) -> dict[str, Any] | None:
