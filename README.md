@@ -125,7 +125,7 @@ viewing AI-generated or manipulated content.
 > The transport and signalling path will change in upcoming alpha releases,
 > including our backend support. Expect breaking changes between alphas.
 
-Instead of consuming avatar frames over the SDK's WebRTC connection, Anam can publish the avatar's synchronised audio + video directly to a 3rd party real-time media network layer (e.g. WebRTC). The SDK's connection stays open for signalling; media goes straight from Anam to your channel/room/SFU/etc. Supported 3rd party networks: Daily.
+Anam publishes the avatar's audio and video directly into a Daily room. With `protocol="daily_app_message"`, a bot in that room drives the avatar with Daily app messages. This SDK only starts and stops the session; it opens no signalling or WebRTC connection.
 
 ```python
 from anam import (
@@ -151,14 +151,16 @@ session_options = SessionOptions(
             room_url="https://your-domain.daily.co/your-room",
             token="meeting-token-minted-by-you",  # optional for public rooms
             user_name="anam-avatar",              # optional
+            protocol="daily_app_message",
         ),
     ),
 )
 
-async with client.connect(session_options=session_options) as session:
-    # The avatar is now publishing into your Daily room.
-    # Drive it via the normal SDK surface — e.g. send TTS audio:
-    await session.wait_until_closed()
+session_info = await client.start_session(session_options)
+try:
+    ...  # the bot in the room sends TTS audio to the avatar
+finally:
+    await client.stop_session(session_info.session_id)
 ```
 
 **Daily tokens.** Mint meeting tokens through your own Daily app (Daily REST API or a server you control); the SDK never does this for you. A Daily meeting token is bound to the room it was minted for, so the `token` you pass must be minted for the same `room_url` — passing a token minted for a different room will fail at join time with a 403. For public rooms (no token required) you can omit `token` entirely.
