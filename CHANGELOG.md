@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/) and uses [Con
 
 <!-- version list -->
 
+## v0.16.0-alpha.2 (2026-12-07)
+
+### Features
+
+- Daily app-message protocol and REST-only start/stop
+  ([#86](https://github.com/anam-org/python-sdk/pull/86),
+  [`b3cdc40`](https://github.com/anam-org/python-sdk/commit/b3cdc408784d88f9aa8e2aaa92854787039650d2))
+
+
 ## v0.16.0-alpha.1 (2026-12-04)
 
 ### Documentation
