@@ -6,6 +6,9 @@ This project adheres to [Semantic Versioning](https://semver.org/) and uses [Con
 
 <!-- version list -->
 
+## v0.16.0 (2026-12-08)
+
+
 ## v0.16.0-alpha.2 (2026-12-07)
 
 ### Features
