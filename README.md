@@ -157,11 +157,12 @@ session_options = SessionOptions(
     ),
 )
 
-session_info = await client.start_session(session_options)
-try:
-    ...  # the bot in the room sends TTS audio to the avatar
-finally:
-    await client.stop_session(session_info.session_id)
+info = await client.start_session(session_options)
+# The Python-SDK does not maintain a connection with Anam
+# Your bot in the Daily room drives the avatar.
+# The session ends when the bot leaves the room.
+# To end the session earlier run:
+await client.stop_session(info.session_id)
 ```
 
 **Daily tokens.** Mint meeting tokens through your own Daily app (Daily REST API or a server you control); the SDK never does this for you. A Daily meeting token is bound to the room it was minted for, so the `token` you pass must be minted for the same `room_url` — passing a token minted for a different room will fail at join time with a 403. For public rooms (no token required) you can omit `token` entirely.
@@ -175,7 +176,7 @@ WebRTC HTTP Ingest Protocol ([WHIP](https://datatracker.ietf.org/doc/html/rfc972
 is used to ingest WebRTC media streams into a media server. 
 Anam connects to a WHIP server and publishes the avatar's 
 synchronised audio + video directly to the WHIP server. The WHIP server acts as a 
-proxy and forwards the A/V tracks over their own trasport network to your end-users.
+proxy and forwards the A/V tracks over their own transport network to your end-users.
 Twitch, Livekit and many other providers natively support WHIP ingest.  
 
 The SDK still opens its WebSocket and WebRTC connection to Anam for signalling
@@ -223,14 +224,14 @@ session_options = SessionOptions(
     egress=EgressOptions(
         mode="whip",
         whip=EgressWhipOptions(
-            url="https://whip.example/v2/offer",
+            url="https://whip.example/v2/offer",  # hostname must resolve to a public IP
             token="your-bearer-token",  # Authorization: Bearer <token>
         ),
     ),
 )
 
 async with client.connect(session_options=session_options) as session:
-    # The avatar is now publishing to your WHIP endpoint.
+    # SESSION_READY indicates the engine is ready to receive user audio or TTS.
     await session.wait_until_closed()
 ```
 

@@ -140,7 +140,7 @@ class StreamingClient:
         """
         logger.info("Starting streaming connection for session: %s", self._session_id)
         if self._end is not None:
-            raise SessionError("Session ended while connecting")
+            raise self._ended_while_connecting()
 
         # Create signalling client
         self._signalling_client = SignallingClient(
@@ -175,9 +175,14 @@ class StreamingClient:
             logger.warning("Connection timed out waiting for WebRTC, proceeding anyway")
         if self._end is not None:
             await self.close()
-            raise SessionError("Session ended while connecting")
+            raise self._ended_while_connecting()
         self._started = True
         logger.info("Streaming connection ready")
+
+    def _ended_while_connecting(self) -> SessionError:
+        assert self._end is not None
+        code, reason = self._end
+        return SessionError(f"Session ended while connecting: {reason or code.value}")
 
     def _terminate(self, code: ConnectionClosedCode, reason: str | None) -> None:
         """Latch the cause that ends the session and start the teardown. The first cause wins."""

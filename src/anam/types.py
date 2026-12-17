@@ -207,8 +207,9 @@ class EgressWhipOptions:
             Omit when the credential is embedded in ``url``.
     """
 
-    url: str
-    token: str | None = None
+    # URL validation happens in lab.anam.ai.
+    url: str = field(repr=False)
+    token: str | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"url": self.url}
