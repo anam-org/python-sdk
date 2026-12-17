@@ -14,7 +14,7 @@ from av.audio.frame import AudioFrame
 from av.video.frame import VideoFrame
 
 from ._agent_audio_input_stream import AgentAudioInputStream
-from ._api import CoreApiClient
+from ._api import CoreApiClient, is_rest_only
 from ._streaming import StreamingClient
 from ._talk_message_stream import TalkMessageStream
 from .errors import ConfigurationError, SessionEndedError, SessionError
@@ -226,6 +226,62 @@ class AnamClient:
             except Exception as e:
                 logger.error("Error in event callback for %s: %s", event.value, e)
 
+    async def start_session(
+        self, session_options: SessionOptions = SessionOptions()
+    ) -> SessionInfo:
+        """Start a session over REST without opening signalling or WebRTC.
+
+        Use this when there is a dedicated channel between the application and Anam.
+        For example, with ``EgressDailyOptions(protocol="daily_app_message")``.
+        Call :meth:`stop_session` with the returned ``session_id`` to end it.
+
+        Returns:
+            SessionInfo for the started session.
+
+        Raises:
+            ConfigurationError: If the client uses a session token, or the session does not
+                use the Daily app-message protocol.
+            SessionError: If session creation fails.
+            AuthenticationError: If API key is invalid.
+        """
+        if self._session_token:
+            # A session token carries the session options it was minted with, so the
+            # options passed here could not be checked against what the session runs.
+            raise ConfigurationError("start_session() requires an api_key, not a session_token.")
+        if not is_rest_only(session_options):
+            raise ConfigurationError(
+                'start_session() requires EgressDailyOptions(protocol="daily_app_message"). '
+                "Use connect() for a session this SDK streams."
+            )
+        api = CoreApiClient(
+            api_key=self._api_key,
+            session_token=self._session_token,
+            options=self._options,
+        )
+        return await api.start_session(
+            persona_config=self._persona_config,
+            session_options=session_options,
+        )
+
+    async def stop_session(self, session_id: str) -> None:
+        """Stop a session over REST.
+
+        Use this to end a session started with :meth:`start_session`.
+
+        Args:
+            session_id: ID of the session to stop.
+
+        Raises:
+            SessionError: If the request is rejected.
+            AuthenticationError: If API key is invalid.
+        """
+        api = CoreApiClient(
+            api_key=self._api_key,
+            session_token=self._session_token,
+            options=self._options,
+        )
+        await api.stop_session(session_id)
+
     def connect(
         self, session_options: SessionOptions = SessionOptions()
     ) -> "_SessionContextManager":
@@ -268,11 +324,20 @@ class AnamClient:
         Returns:
             A Session object for interacting with the avatar.
 
+        Raises:
+            ConfigurationError: If the session uses the Daily app-message protocol, which has
+                no Anam connection. Use :meth:`start_session` for that session.
+
         Note:
             You must call session.close() when done.
         """
         if self.is_streaming:
             raise SessionError("Already connected. Call close() first.")
+        if is_rest_only(session_options):
+            raise ConfigurationError(
+                "A Daily app-message session has no Anam connection. "
+                "Use start_session() and stop_session() instead of connect()."
+            )
 
         logger.info("Connecting to Anam...")
         self._session_generation += 1

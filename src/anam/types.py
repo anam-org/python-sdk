@@ -172,11 +172,19 @@ class EgressDailyOptions:
         room_url: Daily room URL the avatar joins as a publisher.
         token: Optional Daily meeting token. Omit for public rooms.
         user_name: Optional display name for the avatar participant (default: "anam-avatar").
+        protocol: How your agent talks to the avatar. ``"anam-sdk"`` (default): all messages go through
+            this SDK's connection. ``"daily_app_message"``: all messages go through Daily app messages, and
+            this SDK only starts and stops the session.
     """
 
     room_url: str
     token: str | None = None
     user_name: str | None = None
+    protocol: Literal["anam-sdk", "daily_app_message"] | None = None
+
+    def __post_init__(self) -> None:
+        if self.protocol is not None and self.protocol not in {"anam-sdk", "daily_app_message"}:
+            raise ValueError('protocol must be either "anam-sdk" or "daily_app_message"')
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"roomUrl": self.room_url}
@@ -184,6 +192,8 @@ class EgressDailyOptions:
             result["token"] = self.token
         if self.user_name:
             result["userName"] = self.user_name
+        if self.protocol is not None:
+            result["protocol"] = self.protocol
         return result
 
 
@@ -213,7 +223,8 @@ class EgressOptions:
 
     For both ``"daily"`` and ``"whip"``, the avatar publishes to the named target
     and the SDK WebRTC peer connection carries only signalling (interrupts,
-    status messages).
+    status messages). The exception is Daily with ``protocol="daily_app_message"``,
+    where the SDK opens no connection and only starts and stops the session.
 
     Args:
         mode: Egress transport, ``"daily"`` or ``"whip"``.
