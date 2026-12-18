@@ -14,6 +14,7 @@ from anam import (
     DirectorNotes,
     EgressDailyOptions,
     EgressOptions,
+    EgressWhipOptions,
     MessageRole,
     MessageStreamEvent,
     MessageUtterance,
@@ -562,8 +563,13 @@ class TestRestOnlySession:
                     daily=EgressDailyOptions(room_url=ROOM_URL, protocol="anam-sdk"),
                 )
             ),
+            SessionOptions(
+                egress=EgressOptions(
+                    mode="whip", whip=EgressWhipOptions(url="https://whip.example/pub")
+                )
+            ),
         ],
-        ids=["no-egress", "anam-sdk-protocol"],
+        ids=["no-egress", "anam-sdk-protocol", "whip"],
     )
     async def test_start_session_rejects_a_session_this_sdk_must_stream(
         self, monkeypatch: pytest.MonkeyPatch, session_options: SessionOptions
@@ -611,6 +617,28 @@ class TestRestOnlySession:
         assert captured == []
         streaming.assert_not_called()
         assert client.is_streaming is False
+
+    @pytest.mark.asyncio
+    async def test_connect_streams_a_whip_egress_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        streaming = MagicMock()
+        streaming.return_value.connect = AsyncMock(return_value=True)
+        monkeypatch.setattr("anam.client.StreamingClient", streaming)
+        whip = EgressWhipOptions(url="https://whip.example/pub", token="stream-key")
+
+        await self._client().connect_async(
+            SessionOptions(egress=EgressOptions(mode="whip", whip=whip))
+        )
+
+        assert captured[0]["body"]["sessionOptions"]["egress"] == {
+            "mode": "whip",
+            "whip": {"url": "https://whip.example/pub", "token": "stream-key"},
+        }
+        streaming.assert_called_once()
+        streaming.return_value.connect.assert_awaited_once()
 
 
 class TestAnamClientEvents:
@@ -1073,6 +1101,49 @@ class TestSessionOptions:
                 room_url="https://example.daily.co/room",
                 protocol=protocol,  # type: ignore[arg-type]
             )
+
+    def test_whip_egress_serialises_url_and_token(self) -> None:
+        options = SessionOptions(
+            egress=EgressOptions(
+                mode="whip",
+                whip=EgressWhipOptions(
+                    url="https://whip.example/pub",
+                    token="stream-key",
+                ),
+            )
+        )
+
+        assert options.to_dict()["egress"] == {
+            "mode": "whip",
+            "whip": {
+                "url": "https://whip.example/pub",
+                "token": "stream-key",
+            },
+        }
+
+    def test_whip_credentials_are_hidden_from_repr(self) -> None:
+        url = "https://whip.example/pub?key=example-url-key"
+        token = "example-bearer-token"
+        whip = EgressWhipOptions(url=url, token=token)
+        egress = EgressOptions(mode="whip", whip=whip)
+
+        for options in (whip, egress, SessionOptions(egress=egress)):
+            representation = repr(options)
+            assert url not in representation
+            assert token not in representation
+
+    def test_whip_egress_omits_absent_token(self) -> None:
+        egress = EgressOptions(mode="whip", whip=EgressWhipOptions(url="https://whip.example/pub"))
+
+        assert egress.to_dict() == {"mode": "whip", "whip": {"url": "https://whip.example/pub"}}
+
+    def test_whip_egress_requires_whip_block(self) -> None:
+        with pytest.raises(ValueError, match='EgressOptions\\(mode="whip"\\) requires a whip'):
+            EgressOptions(mode="whip")
+
+    def test_daily_egress_still_requires_daily_block(self) -> None:
+        with pytest.raises(ValueError, match='EgressOptions\\(mode="daily"\\) requires a daily'):
+            EgressOptions(mode="daily")
 
     def test_invalid_video_quality_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match='video_quality must be either "high" or "auto"'):

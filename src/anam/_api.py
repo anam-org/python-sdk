@@ -31,7 +31,12 @@ CLIENT_METADATA = {
 def is_rest_only(session_options: SessionOptions) -> bool:
     """Whether the session talks to Anam over another channel, so this SDK only starts and stops it."""
     egress = session_options.egress
-    return egress is not None and egress.daily.protocol == "daily_app_message"
+    return (
+        egress is not None
+        and egress.mode == "daily"
+        and egress.daily is not None
+        and egress.daily.protocol == "daily_app_message"
+    )
 
 
 class CoreApiClient:

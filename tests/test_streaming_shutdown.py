@@ -47,6 +47,20 @@ def websocket() -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_server_end_while_connecting_keeps_the_reason(
+    session_info: SessionInfo, signalling: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = StreamingClient(session_info)
+    signalling.connect = AsyncMock(
+        side_effect=lambda: client._terminate(ConnectionClosedCode.SERVER_CLOSED, "WHIP rejected")
+    )
+    monkeypatch.setattr("anam._streaming.SignallingClient", MagicMock(return_value=signalling))
+
+    with pytest.raises(SessionError, match="Session ended while connecting: WHIP rejected"):
+        await client.connect()
+
+
+@pytest.mark.asyncio
 async def test_local_close_sends_end_session_before_signalling_close(
     session_info: SessionInfo, signalling: MagicMock
 ) -> None:
