@@ -70,7 +70,7 @@ asyncio.run(main())
 - 🤖 **Audio-passthrough** - Send TTS generated audio input and receive rendered synchronized audio/video avatar
 - 🗣️ **Direct text-to-speech** - Send text directly to TTS for immediate speech output (bypasses LLM processing)
 - 🎤 **Real-time user audio input** - Send raw audio samples (e.g. from microphone) to Anam for processing (turnkey solution: STT → LLM → TTS → Avatar)
-- 📤 **Direct egress** - Publish the avatar's synchronised audio + video directly to a 3rd party transport (currently supported providers: Daily) 
+- 📤 **Direct egress** - Publish the avatar's synchronised audio + video directly to a 3rd party transport (currently supported providers: Daily)
 - 🍨 **WHIP egress** - Publish the avatar's synchronised audio + video directly to a WHIP server (for example a live streaming platform or your own media server that serves as a proxy)
 - 📡 **Async iterator API** - Clean, Pythonic async/await patterns for continuous stream of audio/video frames
 - 🎯 **Event-driven API** - Simple decorator-based event handlers for discrete events
@@ -172,12 +172,12 @@ await client.stop_session(info.session_id)
 > [!WARNING]
 > WHIP egress is experimental. Expect breaking changes between alphas.
 
-WebRTC HTTP Ingest Protocol ([WHIP](https://datatracker.ietf.org/doc/html/rfc9725)) 
-is used to ingest WebRTC media streams into a media server. 
-Anam connects to a WHIP server and publishes the avatar's 
-synchronised audio + video directly to the WHIP server. The WHIP server acts as a 
+WebRTC-HTTP Ingestion Protocol ([WHIP](https://datatracker.ietf.org/doc/html/rfc9725))
+is used to ingest WebRTC media streams into a media server.
+Anam connects to a WHIP server and publishes the avatar's
+synchronised audio + video directly to the WHIP server. The WHIP server acts as a
 proxy and forwards the A/V tracks over their own transport network to your end-users.
-Twitch, Livekit and many other providers natively support WHIP ingest.  
+Cloudflare, LiveKit, Twitch and many other providers natively support WHIP ingest.
 
 The SDK still opens its WebSocket and WebRTC connection to Anam for signalling
 (session lifecycle, talk stream, interrupts, user audio). Avatar media goes
@@ -240,6 +240,25 @@ The endpoint must accept a `sendonly` offer over HTTPS and authenticate with a
 bearer token (or with credentials embedded in `url`, in which case omit `token`).
 Keep the token out of client-side code: pass it from your server, the same way you
 would an API key.
+
+**Session lifecycle.** `SESSION_READY` fires after the WHIP endpoint has accepted the
+stream. If Anam cannot reach the endpoint, or the endpoint rejects the token, the session
+ends: the SDK emits `CONNECTION_CLOSED` with the code `server_closed` and a reason that
+says which of the two happened. If the stream drops during the session, Anam reconnects
+to the endpoint. The SDK emits `SERVER_WARNING` with a short message when the published
+video is interrupted, and again when it is restored. If Anam cannot restore the stream,
+the session ends with `CONNECTION_CLOSED`.
+
+```python
+@client.on(AnamEvent.SERVER_WARNING)
+async def on_warning(message: str):
+    print(f"Warning: {message}")
+```
+
+WHIP egress cannot be combined with the LiveKit Agents or Pipecat integrations. Those
+integrations deliver the avatar back to the agent's own room or pipeline. You can still
+publish to a LiveKit room from a regular session: use a LiveKit WHIP ingress as the
+endpoint.
 
 ## Output Video Dimensions
 
