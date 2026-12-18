@@ -250,6 +250,8 @@ video is interrupted, and again when it is restored. If Anam cannot restore the 
 the session ends with `CONNECTION_CLOSED`.
 
 ```python
+from anam import AnamEvent
+
 @client.on(AnamEvent.SERVER_WARNING)
 async def on_warning(message: str):
     print(f"Warning: {message}")
