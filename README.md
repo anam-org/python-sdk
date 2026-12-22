@@ -875,6 +875,27 @@ persona = PersonaConfig(
 )
 ```
 
+#### Zero Data Retention
+
+On an Enterprise plan, set `zero_data_retention=True` on an ephemeral persona so that Anam does not keep the content of the session. The voice and the LLM must support it. Session replay is on by default, so turn it off:
+
+```python
+client = AnamClient(
+    api_key="your-api-key",
+    persona_config=PersonaConfig(
+        avatar_id="your-avatar-id",
+        voice_id="your-voice-id",
+        llm_id="your-llm-id",
+        zero_data_retention=True,
+    ),
+)
+session_options = SessionOptions(enable_session_replay=False)
+```
+
+If session replay stays on, the SDK raises `ConfigurationError` before it starts the session. Audio passthrough (`enable_audio_passthrough=True`) does not support `zero_data_retention=True`.
+
+A session with a `persona_id` uses the setting of the saved persona. If that persona has Zero Data Retention on, pass `enable_session_replay=False` here too, or the API rejects the session. See [Privacy and data handling](https://anam.ai/docs/security/privacy).
+
 ### Avatar model
 
 Set `avatar_model` on ephemeral `PersonaConfig`. If your avatar does not support Cara-4, use `avatar_model="cara-3"` or if you require Cara-4, generate a new avatar in [lab.anam.ai](https://lab.anam.ai). New avatars will support the "cara-4" model.

@@ -22,7 +22,7 @@ from anam import (
     Session,
     SessionOptions,
 )
-from anam._api import CLIENT_METADATA
+from anam._api import CLIENT_METADATA, CoreApiClient
 from anam.errors import ConfigurationError, SessionError
 from anam.types import SessionInfo
 
@@ -165,8 +165,6 @@ class TestCoreApiClientSessionBody:
 
     @pytest.mark.asyncio
     async def test_environment_is_sent_when_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from anam._api import CoreApiClient
-
         captured: dict[str, Any] = {}
         monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
 
@@ -178,8 +176,6 @@ class TestCoreApiClientSessionBody:
 
     @pytest.mark.asyncio
     async def test_environment_is_omitted_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from anam._api import CoreApiClient
-
         captured: dict[str, Any] = {}
         monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
 
@@ -189,11 +185,37 @@ class TestCoreApiClientSessionBody:
         assert "environment" not in captured["body"]
 
     @pytest.mark.asyncio
+    async def test_zero_data_retention_is_sent_with_replay_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        client = CoreApiClient("key", ClientOptions())
+        config = PersonaConfig(avatar_id="a", zero_data_retention=True)
+
+        await client.start_session(config, SessionOptions(enable_session_replay=False))
+
+        assert captured["body"]["personaConfig"]["zeroDataRetention"] is True
+        assert captured["body"]["sessionOptions"]["sessionReplay"] == {"enableSessionReplay": False}
+
+    @pytest.mark.asyncio
+    async def test_zero_data_retention_with_default_replay_fails_before_the_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
+        client = CoreApiClient("key", ClientOptions())
+        config = PersonaConfig(avatar_id="a", zero_data_retention=True)
+
+        with pytest.raises(ConfigurationError, match="enable_session_replay=False"):
+            await client.start_session(config, SessionOptions())
+
+        assert captured == {}
+
+    @pytest.mark.asyncio
     async def test_pre_minted_session_token_uses_snapshot_only(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from anam._api import CoreApiClient
-
         captured: dict[str, Any] = {}
         monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
 
@@ -214,8 +236,6 @@ class TestCoreApiClientSessionBody:
     async def test_additional_request_headers_cannot_override_sdk_headers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from anam._api import CoreApiClient
-
         captured: dict[str, Any] = {}
         monkeypatch.setattr("aiohttp.ClientSession", self._fake_session(captured))
 
@@ -962,6 +982,11 @@ class TestPersonaConfig:
             "expressivity": 0.8,
             "customStylePrompt": "speak softly",
         }
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_to_dict_zero_data_retention(self, value: bool) -> None:
+        result = PersonaConfig(avatar_id="avatar-1", zero_data_retention=value).to_dict()
+        assert result["zeroDataRetention"] is value
 
     @pytest.mark.parametrize("value", [math.inf, -math.inf, math.nan])
     def test_director_notes_rejects_non_finite_expressivity(self, value: float) -> None:
