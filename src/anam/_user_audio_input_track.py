@@ -53,9 +53,6 @@ class UserAudioInputTrack(AudioStreamTrack):
         # Flag to indicate if track is closed
         self._is_closed = False
 
-        # Lock for thread-safe buffer access
-        self._lock = asyncio.Lock()
-
         # Maximum buffer size for backpressure (~500ms of audio)
         # Drop oldest audio if buffer exceeds this to prevent unbounded growth
         self._max_buffer_bytes = self._bytes_per_chunk * 50
@@ -136,13 +133,10 @@ class UserAudioInputTrack(AudioStreamTrack):
                 raise MediaStreamError("Track has been closed")
             await asyncio.sleep(0.001)  # 1ms poll
 
-        # Extract one chunk from buffer
-        async with self._lock:
-            if self._is_closed:
-                raise MediaStreamError("Track has been closed")
-
-            chunk_bytes = bytes(self._audio_buffer[: self._bytes_per_chunk])
-            self._audio_buffer = self._audio_buffer[self._bytes_per_chunk :]
+        # Extract one chunk from buffer. Nothing awaits between the check above and here, so no other
+        # task can change the buffer meanwhile.
+        chunk_bytes = bytes(self._audio_buffer[: self._bytes_per_chunk])
+        self._audio_buffer = self._audio_buffer[self._bytes_per_chunk :]
 
         # Convert bytes to numpy array (16-bit PCM)
         samples = np.frombuffer(chunk_bytes, dtype=np.int16)
