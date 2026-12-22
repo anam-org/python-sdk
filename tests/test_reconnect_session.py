@@ -1535,6 +1535,8 @@ STALE_OPS: dict[str, StaleOp] = {
         "send_user_audio",
         Mock,
     ),
+    "mute_input": (lambda s: s.mute_input(), "streaming", "set_input_muted", Mock),
+    "unmute_input": (lambda s: s.unmute_input(), "streaming", "set_input_muted", Mock),
     "video_frames": (lambda s: s.video_frames(), "streaming", "video_frames", Mock),
     "audio_frames": (lambda s: s.audio_frames(), "streaming", "audio_frames", Mock),
 }

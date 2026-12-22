@@ -1009,14 +1009,29 @@ class Session:
         return self._streaming().audio_frames()
 
     def mute_input(self) -> None:
-        """Mute microphone input (if enabled)."""
-        # TODO: Implement audio track muting
-        logger.debug("Muting input audio")
+        """Stop sending the user's audio to Anam.
+
+        Until unmute_input(), each send_user_audio() call sends silence of the same length.
+        Audio that is queued but not sent yet is silenced too. You can call this before the
+        first send_user_audio(). A new session starts unmuted. It does not affect
+        create_agent_audio_input_stream().
+
+        Raises:
+            SessionError: If not connected.
+        """
+        self._streaming().set_input_muted(True)
+        logger.debug("Muted input audio")
 
     def unmute_input(self) -> None:
-        """Unmute microphone input (if enabled)."""
-        # TODO: Implement audio track unmuting
-        logger.debug("Unmuting input audio")
+        """Send the user's audio to Anam again after mute_input().
+
+        Audio that was passed to send_user_audio() while muted is not sent.
+
+        Raises:
+            SessionError: If not connected.
+        """
+        self._streaming().set_input_muted(False)
+        logger.debug("Unmuted input audio")
 
     async def wait_until_closed(self) -> None:
         """Wait until the session is closed.

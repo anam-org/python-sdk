@@ -72,6 +72,10 @@ class UserAudioInputTrack(AudioStreamTrack):
         self._audio_buffer = bytearray()
         logger.debug("UserAudioInputTrack closed")
 
+    def silence_buffer(self) -> None:
+        """Replace the audio that is not sent yet with silence of the same length."""
+        self._audio_buffer = bytearray(len(self._audio_buffer))
+
     def add_audio_samples(
         self,
         audio_bytes: bytes,
