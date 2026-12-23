@@ -26,23 +26,24 @@ async def test_peer_connection_closes_while_the_track_is_sending() -> None:
     config = RTCConfiguration(iceServers=[])
     sender, receiver = RTCPeerConnection(config), RTCPeerConnection(config)
     track = UserAudioInputTrack(16000, 1)
-    sender.addTrack(track)
-    await sender.setLocalDescription(await sender.createOffer())
-    await receiver.setRemoteDescription(sender.localDescription)
-    await receiver.setLocalDescription(await receiver.createAnswer())
-    await sender.setRemoteDescription(receiver.localDescription)
-    async with asyncio.timeout(5):
-        while sender.connectionState != "connected":
-            await asyncio.sleep(0.01)
-    track.add_audio_samples(bytes(track._bytes_per_chunk * 5), 16000, 1)
-    await asyncio.sleep(0.1)
-
-    # The order StreamingClient tears down in: the track first, then the peer connection.
-    track.close()
     try:
-        await asyncio.wait_for(sender.close(), 5.0)
+        sender.addTrack(track)
+        await sender.setLocalDescription(await sender.createOffer())
+        await receiver.setRemoteDescription(sender.localDescription)
+        await receiver.setLocalDescription(await receiver.createAnswer())
+        await sender.setRemoteDescription(receiver.localDescription)
+        async with asyncio.timeout(5):
+            while sender.connectionState != "connected":
+                await asyncio.sleep(0.01)
+        track.add_audio_samples(bytes(track._bytes_per_chunk * 5), 16000, 1)
+        await asyncio.sleep(0.1)
     finally:
-        await receiver.close()
+        # The order StreamingClient tears down in: the track first, then the peer connection.
+        track.close()
+        try:
+            await asyncio.wait_for(sender.close(), 5.0)
+        finally:
+            await receiver.close()
 
 
 @pytest.mark.asyncio
