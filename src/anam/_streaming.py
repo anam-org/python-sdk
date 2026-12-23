@@ -424,7 +424,8 @@ class StreamingClient:
                 logger.error(
                     "ICE connection failed - check TURN/STUN server configuration and network connectivity"
                 )
-                self._connection_ready.set()
+                # aiortc never leaves "failed", so no later state change would end the session.
+                self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "ICE connection failed")
 
         @self._peer_connection.on("connectionstatechange")
         def on_connection_state_change() -> None:
@@ -432,7 +433,9 @@ class StreamingClient:
                 return
             state = self._peer_connection.connectionState
             logger.debug("Connection state: %s", state)
-            if state == "closed":
+            if state == "failed":
+                self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "Peer connection failed")
+            elif state == "closed":
                 self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, None)
 
         @self._peer_connection.on("track")
@@ -959,6 +962,12 @@ class StreamingClient:
                 logger.warning("Error closing peer connection: %s", e)
             finally:
                 self._peer_connection = None
+        # aiortc ends a remote track only if its receiver started, which needs a finished DTLS handshake.
+        # Without this, a frame iterator that waits for its first frame never stops.
+        for track in (self._video_track, self._audio_track):
+            queue = getattr(track, "_queue", None)
+            if isinstance(queue, asyncio.Queue):
+                queue.put_nowait(None)
         self._torn_down = True
         logger.debug("Streaming client closed")
 

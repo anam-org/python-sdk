@@ -455,7 +455,8 @@ session, with one of these codes:
   drop uses one reconnect attempt, also when the reconnect succeeds. A WebSocket that
   stays open for 5 seconds resets the count. The SDK closes the peer connection, and
   frame iterators stop.
-- `webrtc_failure`: the peer connection closed.
+- `webrtc_failure`: the peer connection failed or closed. If it fails while `connect()` is still
+  running, `connect()` raises `SessionError` and there is no `CONNECTION_CLOSED` event.
 
 `close()` returns after the SDK has torn down the session and the `CONNECTION_CLOSED`
 listeners have finished. Thus a `CONNECTION_CLOSED` listener must not wait for a task that
