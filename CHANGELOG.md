@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/) and uses [Con
 
 <!-- version list -->
 
+## v0.17.1-alpha.1 (2026-12-29)
+
+### Bug Fixes
+
+- **deps**: Require aiortc 1.17.1 so DTLS works with cryptography 51
+  ([#92](https://github.com/anam-org/python-sdk/pull/92),
+  [`434e81f`](https://github.com/anam-org/python-sdk/commit/434e81fb73fd6d9ea4ddfeddad50e671f09d9362))
+
+
 ## v0.17.0 (2026-12-21)
 
 
