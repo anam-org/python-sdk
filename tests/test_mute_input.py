@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -91,3 +92,19 @@ async def test_audio_queued_before_the_mute_is_silenced() -> None:
     frames = [await track.recv(), await track.recv()]
     assert not any(frame.to_ndarray().any() for frame in frames)
     assert [frame.pts for frame in frames] == [0, SAMPLES_PER_CHUNK]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap", [bytes, memoryview, lambda tone: np.frombuffer(tone, np.int16)])
+async def test_muted_audio_keeps_its_length(session: Session, wrap: Any) -> None:
+    streaming = session._streaming()
+    session.mute_input()
+    session.send_user_audio(b"", SAMPLE_RATE, 1)  # creates the track
+    track = streaming._user_audio_input_track
+    assert track is not None
+    added = MagicMock()
+    track.add_audio_samples = added  # type: ignore[method-assign]
+
+    session.send_user_audio(wrap(TONE), SAMPLE_RATE, 1)
+
+    added.assert_called_once_with(bytes(len(TONE)), SAMPLE_RATE, 1)

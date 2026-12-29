@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partialmethod
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -23,7 +24,8 @@ from anam._heartbeat_monitor import HeartbeatMonitor
 from anam._signalling import HeartbeatAcks, SignallingClient
 from anam._streaming import StreamingClient
 from anam.client import Session
-from anam.errors import SessionError
+from anam.errors import SessionEndedError, SessionError
+from anam.types import ConnectionClosedCode
 
 from .fake_engine import SESSION_ID, FakeEngine, session_info_for, stays
 
@@ -247,6 +249,73 @@ async def test_webrtc_failure_during_connect_raises(
 
     assert await stays(lambda: closed == [], 0.1)
     assert anam.is_streaming is False
+
+
+@pytest.mark.asyncio
+async def test_connect_raises_when_webrtc_never_connects(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UDP blocked: ICE neither connects nor fails before connect() stops waiting."""
+
+    async def never(*_: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IceConnection, "connect", never)
+    monkeypatch.setattr(
+        StreamingClient, "connect", partialmethod(StreamingClient.connect, timeout=0.3)
+    )
+    closed = record(anam, AnamEvent.CONNECTION_CLOSED)
+
+    with pytest.raises(SessionError, match="did not connect within 0.3 seconds"):
+        await asyncio.wait_for(anam.connect_async(), 5.0)
+
+    assert await stays(lambda: closed == [], 0.1)
+    assert anam.is_streaming is False
+
+
+@pytest.mark.asyncio
+async def test_failure_right_after_ice_does_not_announce_the_connection(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark_connected = StreamingClient._mark_connected
+
+    def connect_then_fail(client: StreamingClient) -> None:
+        mark_connected(client)
+        client._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "Peer connection failed")
+
+    monkeypatch.setattr(StreamingClient, "_mark_connected", connect_then_fail)
+    established = record(anam, AnamEvent.CONNECTION_ESTABLISHED)
+
+    with pytest.raises(SessionError, match="Session ended while connecting"):
+        await asyncio.wait_for(anam.connect_async(), 5.0)
+
+    assert await stays(lambda: established == [], 0.1)
+
+
+@pytest.mark.asyncio
+async def test_webrtc_failure_ends_every_reader_and_refuses_audio(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fail_now = asyncio.Event()
+
+    async def fail_late(transport: RTCDtlsTransport, *_: Any) -> None:
+        await fail_now.wait()
+        await fail_dtls(transport)
+
+    monkeypatch.setattr(RTCDtlsTransport, "start", fail_late)
+    session = await anam.connect_async()
+    streaming = anam._streaming_client
+    assert streaming is not None
+    readers = [asyncio.create_task(drain(session.video_frames())) for _ in range(3)]
+    await asyncio.sleep(0)
+
+    fail_now.set()
+
+    await asyncio.wait_for(asyncio.gather(*readers), 2.0)
+    with pytest.raises(SessionError):
+        session.send_user_audio(b"\0\0", 16000, 1)
+    with pytest.raises(SessionEndedError):
+        streaming.send_user_audio(b"\0\0", 16000, 1)
 
 
 async def drain(frames: AsyncIterator[Any]) -> None:
