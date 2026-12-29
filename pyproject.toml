@@ -23,7 +23,7 @@ classifiers = [
 keywords = ["anam", "ai", "avatar", "streaming", "webrtc", "real-time"]
 
 dependencies = [
-    "aiortc>=1.14.0",
+    "aiortc>=1.17.1",
     "aiohttp>=3.9.0",
     "websockets>=12.0",
     "numpy>=1.26.0",
