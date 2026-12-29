@@ -23,7 +23,7 @@ from av.video.frame import VideoFrame
 from ._agent_audio_input_stream import AgentAudioInputStream
 from ._signalling import SignalAction, SignallingClient
 from ._user_audio_input_track import UserAudioInputTrack
-from .errors import SessionError
+from .errors import SessionEndedError, SessionError
 from .types import AgentAudioInputConfig, ConnectionClosedCode, SessionInfo
 
 logger = logging.getLogger(__name__)
@@ -110,6 +110,7 @@ class StreamingClient:
         self._is_connected = False
         self._agent_audio_input_stream: AgentAudioInputStream | None = None
         self._user_audio_input_track: UserAudioInputTrack | None = None
+        self._input_muted = False
         self._audio_transceiver = None  # Store transceiver for lazy track creation
         self._connection_ready = asyncio.Event()
         self._started = False
@@ -172,7 +173,11 @@ class StreamingClient:
             async with asyncio.timeout(timeout):
                 await self._connection_ready.wait()
         except TimeoutError:
-            logger.warning("Connection timed out waiting for WebRTC, proceeding anyway")
+            # aioice takes about a minute to give up when UDP is blocked, so without this the caller gets a dead session.
+            self._terminate(
+                ConnectionClosedCode.WEBRTC_FAILURE,
+                f"WebRTC did not connect within {timeout:g} seconds",
+            )
         if self._end is not None:
             await self.close()
             raise self._ended_while_connecting()
@@ -423,7 +428,8 @@ class StreamingClient:
                 logger.error(
                     "ICE connection failed - check TURN/STUN server configuration and network connectivity"
                 )
-                self._connection_ready.set()
+                # aiortc never leaves "failed", so no later state change would end the session.
+                self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "ICE connection failed")
 
         @self._peer_connection.on("connectionstatechange")
         def on_connection_state_change() -> None:
@@ -431,7 +437,9 @@ class StreamingClient:
                 return
             state = self._peer_connection.connectionState
             logger.debug("Connection state: %s", state)
-            if state == "closed":
+            if state == "failed":
+                self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "Peer connection failed")
+            elif state == "closed":
                 self._terminate(ConnectionClosedCode.WEBRTC_FAILURE, None)
 
         @self._peer_connection.on("track")
@@ -506,7 +514,12 @@ class StreamingClient:
             return
         self._established_announced = True
         if self._on_connection_established:
-            asyncio.create_task(self._on_connection_established())
+            asyncio.create_task(self._notify_established())
+
+    async def _notify_established(self) -> None:
+        # The connection can fail before this task runs. connect() then raises, and no CONNECTION_CLOSED follows.
+        if self._end is None and self._on_connection_established:
+            await self._on_connection_established()
 
     async def video_frames(self) -> AsyncIterator[VideoFrame]:
         """Get video frames as an async iterator.
@@ -958,8 +971,22 @@ class StreamingClient:
                 logger.warning("Error closing peer connection: %s", e)
             finally:
                 self._peer_connection = None
+        # aiortc ends a remote track only if its receiver started, which needs a finished DTLS handshake.
+        # Without this, a frame iterator that waits for its first frame never stops.
+        for track in (self._video_track, self._audio_track):
+            queue = getattr(track, "_queue", None)
+            if isinstance(queue, asyncio.Queue):
+                # One for each iterator that is waiting; a later recv() sees that the track has ended.
+                for _ in range(max(1, len(getattr(queue, "_getters", ())))):
+                    queue.put_nowait(None)
         self._torn_down = True
         logger.debug("Streaming client closed")
+
+    def set_input_muted(self, muted: bool) -> None:
+        """Mute or unmute the user audio, including audio that is queued but not sent yet."""
+        self._input_muted = muted
+        if muted and self._user_audio_input_track is not None:
+            self._user_audio_input_track.silence_buffer()
 
     def send_user_audio(
         self,
@@ -967,7 +994,9 @@ class StreamingClient:
         sample_rate: int,
         num_channels: int,
     ) -> None:
-        """Send raw user audio samples to Anam for processing."""
+        """Send raw user audio samples to Anam for processing. While muted, sends silence instead."""
+        if self._end is not None:
+            raise SessionEndedError("Session has ended")
         if not self._peer_connection:
             raise RuntimeError("Peer connection not initialized. Call connect() first.")
         if num_channels != 1 and num_channels != 2:
@@ -992,6 +1021,10 @@ class StreamingClient:
             else:
                 raise RuntimeError("Audio transceiver not properly initialized")
         if self._peer_connection.connectionState == "connected":
+            if self._input_muted:
+                # Silence, not a gap: the stream keeps its timing, as with a muted browser microphone,
+                # and the engine still hears that the user stopped talking.
+                audio_bytes = bytes(memoryview(audio_bytes).nbytes)
             # Avoid accumulating stale audio, only queue audio when connection is established.
             self._user_audio_input_track.add_audio_samples(audio_bytes, sample_rate, num_channels)
 

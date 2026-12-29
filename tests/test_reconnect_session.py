@@ -1,12 +1,14 @@
 import asyncio
 import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partialmethod
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
-from aiortc import RTCPeerConnection
+from aioice import Connection as IceConnection
+from aiortc import RTCDtlsTransport, RTCPeerConnection
 
 from anam import (
     AgentAudioInputConfig,
@@ -22,7 +24,8 @@ from anam._heartbeat_monitor import HeartbeatMonitor
 from anam._signalling import HeartbeatAcks, SignallingClient
 from anam._streaming import StreamingClient
 from anam.client import Session
-from anam.errors import SessionError
+from anam.errors import SessionEndedError, SessionError
+from anam.types import ConnectionClosedCode
 
 from .fake_engine import SESSION_ID, FakeEngine, session_info_for, stays
 
@@ -180,6 +183,139 @@ async def test_negotiated_peer_survives_drop(engine: FakeEngine, anam: AnamClien
     await session.close()
     await asyncio.wait_for(reader, 2.0)
     assert [event[0] for event in closed] == ["normal"]
+
+
+async def fail_dtls(transport: RTCDtlsTransport, *_: Any) -> None:
+    transport._set_state(type(transport._state).FAILED)
+
+
+@pytest.mark.asyncio
+async def test_webrtc_failure_after_connect_ends_the_session_once(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # connect() returns once ICE completes, so a DTLS handshake can still fail after it.
+    fail_now = asyncio.Event()
+
+    async def fail_late(transport: RTCDtlsTransport, *_: Any) -> None:
+        await fail_now.wait()
+        await fail_dtls(transport)
+
+    monkeypatch.setattr(RTCDtlsTransport, "start", fail_late)
+    closed = record(anam, AnamEvent.CONNECTION_CLOSED)
+    torn_down_at_event: list[bool] = []
+    session = await anam.connect_async()
+    streaming = anam._streaming_client
+    assert streaming is not None
+    anam.add_listener(
+        AnamEvent.CONNECTION_CLOSED,
+        lambda *_: torn_down_at_event.append(
+            streaming._peer_connection is None and streaming._signalling_client is None
+        ),
+    )
+    await engine.send({"actionType": "sessionready", "sessionId": SESSION_ID, "payload": {}})
+    await engine.wait_for(lambda: anam._session_ready_emitted)
+    pc = streaming._peer_connection
+    assert pc is not None
+    states: list[str] = []
+    pc.on("connectionstatechange", lambda: states.append(pc.connectionState))
+    reader = asyncio.create_task(drain(session.video_frames()))
+    await asyncio.sleep(0)
+
+    fail_now.set()
+
+    await asyncio.wait_for(session.wait_until_closed(), 2.0)
+    await asyncio.wait_for(reader, 2.0)
+    await engine.wait_for(lambda: bool(closed))
+    assert closed == [("webrtc_failure", "Peer connection failed")]
+    assert torn_down_at_event == [True]
+    assert states == ["failed", "closed"]
+    assert await stays(lambda: len(closed) == 1, 0.1)
+    assert session.is_active is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["ice", "dtls"])
+async def test_webrtc_failure_during_connect_raises(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    closed = record(anam, AnamEvent.CONNECTION_CLOSED)
+    if stage == "ice":
+        monkeypatch.setattr(IceConnection, "connect", AsyncMock(side_effect=ConnectionError))
+    else:
+        monkeypatch.setattr(RTCDtlsTransport, "start", fail_dtls)
+
+    with pytest.raises(SessionError, match="Session ended while connecting"):
+        await asyncio.wait_for(anam.connect_async(), 5.0)
+
+    assert await stays(lambda: closed == [], 0.1)
+    assert anam.is_streaming is False
+
+
+@pytest.mark.asyncio
+async def test_connect_raises_when_webrtc_never_connects(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UDP blocked: ICE neither connects nor fails before connect() stops waiting."""
+
+    async def never(*_: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IceConnection, "connect", never)
+    monkeypatch.setattr(
+        StreamingClient, "connect", partialmethod(StreamingClient.connect, timeout=0.3)
+    )
+    closed = record(anam, AnamEvent.CONNECTION_CLOSED)
+
+    with pytest.raises(SessionError, match="did not connect within 0.3 seconds"):
+        await asyncio.wait_for(anam.connect_async(), 5.0)
+
+    assert await stays(lambda: closed == [], 0.1)
+    assert anam.is_streaming is False
+
+
+@pytest.mark.asyncio
+async def test_failure_right_after_ice_does_not_announce_the_connection(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark_connected = StreamingClient._mark_connected
+
+    def connect_then_fail(client: StreamingClient) -> None:
+        mark_connected(client)
+        client._terminate(ConnectionClosedCode.WEBRTC_FAILURE, "Peer connection failed")
+
+    monkeypatch.setattr(StreamingClient, "_mark_connected", connect_then_fail)
+    established = record(anam, AnamEvent.CONNECTION_ESTABLISHED)
+
+    with pytest.raises(SessionError, match="Session ended while connecting"):
+        await asyncio.wait_for(anam.connect_async(), 5.0)
+
+    assert await stays(lambda: established == [], 0.1)
+
+
+@pytest.mark.asyncio
+async def test_webrtc_failure_ends_every_reader_and_refuses_audio(
+    engine: FakeEngine, anam: AnamClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fail_now = asyncio.Event()
+
+    async def fail_late(transport: RTCDtlsTransport, *_: Any) -> None:
+        await fail_now.wait()
+        await fail_dtls(transport)
+
+    monkeypatch.setattr(RTCDtlsTransport, "start", fail_late)
+    session = await anam.connect_async()
+    streaming = anam._streaming_client
+    assert streaming is not None
+    readers = [asyncio.create_task(drain(session.video_frames())) for _ in range(3)]
+    await asyncio.sleep(0)
+
+    fail_now.set()
+
+    await asyncio.wait_for(asyncio.gather(*readers), 2.0)
+    with pytest.raises(SessionError):
+        session.send_user_audio(b"\0\0", 16000, 1)
+    with pytest.raises(SessionEndedError):
+        streaming.send_user_audio(b"\0\0", 16000, 1)
 
 
 async def drain(frames: AsyncIterator[Any]) -> None:
@@ -1535,6 +1671,8 @@ STALE_OPS: dict[str, StaleOp] = {
         "send_user_audio",
         Mock,
     ),
+    "mute_input": (lambda s: s.mute_input(), "streaming", "set_input_muted", Mock),
+    "unmute_input": (lambda s: s.unmute_input(), "streaming", "set_input_muted", Mock),
     "video_frames": (lambda s: s.video_frames(), "streaming", "video_frames", Mock),
     "audio_frames": (lambda s: s.audio_frames(), "streaming", "audio_frames", Mock),
 }
