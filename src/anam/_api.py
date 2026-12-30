@@ -8,7 +8,7 @@ from typing import Any, NoReturn
 import aiohttp
 
 from ._version import __version__
-from .errors import AnamError, AuthenticationError, ErrorCode, SessionError
+from .errors import AnamError, AuthenticationError, ConfigurationError, ErrorCode, SessionError
 from .types import ClientOptions, PersonaConfig, SessionInfo, SessionOptions
 
 logger = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ class CoreApiClient:
             SessionInfo with connection details.
 
         Raises:
+            ConfigurationError: If Zero Data Retention is combined with session replay.
             AuthenticationError: If the API key is rejected (HTTP 401).
             SessionError: If session creation fails (HTTP 400-429).
             AnamError: For any other unexpected server response.
@@ -87,6 +88,12 @@ class CoreApiClient:
         if not self._session_token:
             if persona_config is None:
                 raise SessionError("Persona configuration not found")
+            if persona_config.zero_data_retention and session_options.enable_session_replay:
+                # The API rejects this pair, and session replay is on by default.
+                raise ConfigurationError(
+                    "zero_data_retention=True needs session replay off. "
+                    "Pass SessionOptions(enable_session_replay=False)."
+                )
             client_label = self._options.client_label or "python-sdk"
             body.update(
                 {

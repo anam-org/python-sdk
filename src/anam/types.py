@@ -106,6 +106,11 @@ class PersonaConfig:
         director_notes: Optional director-notes defaults applied at session start.
         enable_audio_passthrough: If True, bypasses Anam's orchestration layer
             and allows to ingest TTS audio directly through the socket.
+        zero_data_retention: If True, Anam does not keep the content of the session (optional).
+            Needs an Enterprise plan, a voice and an LLM that support Zero Data Retention, and
+            SessionOptions(enable_session_replay=False). Audio passthrough does not
+            support it. Do not set it with persona_id: those sessions use the
+            setting of the saved persona, and the API rejects True.
     """
 
     persona_id: str | None = None
@@ -119,6 +124,7 @@ class PersonaConfig:
     max_session_length_seconds: int | None = None
     director_notes: DirectorNotes | None = None
     enable_audio_passthrough: bool | None = False
+    zero_data_retention: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API requests."""
@@ -147,6 +153,8 @@ class PersonaConfig:
                 result["directorNotes"] = director_notes
         if self.enable_audio_passthrough is not None:
             result["enableAudioPassthrough"] = self.enable_audio_passthrough
+        if self.zero_data_retention is not None:
+            result["zeroDataRetention"] = self.zero_data_retention
         return result
 
 

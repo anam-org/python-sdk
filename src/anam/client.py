@@ -239,8 +239,9 @@ class AnamClient:
             SessionInfo for the started session.
 
         Raises:
-            ConfigurationError: If the client uses a session token, or the session does not
-                use the Daily app-message protocol.
+            ConfigurationError: If the client uses a session token, the session does not
+                use the Daily app-message protocol, or Zero Data Retention is combined with
+                session replay.
             SessionError: If session creation fails.
             AuthenticationError: If API key is invalid.
         """
@@ -326,7 +327,8 @@ class AnamClient:
 
         Raises:
             ConfigurationError: If the session uses the Daily app-message protocol, which has
-                no Anam connection. Use :meth:`start_session` for that session.
+                no Anam connection. Use :meth:`start_session` for that session. Also if Zero Data
+                Retention is combined with session replay.
 
         Note:
             You must call session.close() when done.
